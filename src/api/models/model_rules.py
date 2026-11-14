@@ -37,7 +37,7 @@ class Thinking(Enum):
     BUDGET = "budget"
     # thinking.type adaptive with output_config.effort ("thinking.type.enabled" is rejected).
     ADAPTIVE = "adaptive"
-    # reasoning_config as a low/medium/high string (DeepSeek V3).
+    # reasoning_config as a low/medium/high string (DeepSeek V3, OpenAI GPT-5 and later, Grok).
     EFFORT_STRING = "effort_string"
 
 
@@ -62,6 +62,8 @@ class ModelRules:
 _CLAUDE_ID = re.compile(r"anthropic\.claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?=[-:]|$)")
 # Earlier naming, version first: anthropic.claude-3-5-sonnet-20240620-v1:0, anthropic.claude-3-haiku-20240307-v1:0.
 _CLAUDE_LEGACY_ID = re.compile(r"anthropic\.claude-(\d+)(?:-(\d))?-([a-z]+)(?=[-:]|$)")
+# openai.gpt-5.5, openai.gpt-6.1-sol; the open-weight openai.gpt-oss-120b-1:0 has no version here.
+_GPT_ID = re.compile(r"openai\.gpt-(\d+)")
 
 
 def _claude_version(model_id: str) -> tuple[str, tuple[int, int]] | None:
@@ -117,6 +119,13 @@ def rules_for(model_id: str) -> ModelRules:
         return ModelRules(prompt_caching=True)
     if "deepseek.v3" in model_id or "deepseek.deepseek-v3" in model_id:
         return ModelRules(thinking=Thinking.EFFORT_STRING)
+    gpt = _GPT_ID.search(model_id)
+    if (gpt and int(gpt.group(1)) >= 5) or "xai.grok" in model_id:
+        # "This model doesn't support the temperature field" (and topP). Their Converse
+        # integration takes the effort as reasoning_config; GPT-6 rejects reasoning_effort.
+        return ModelRules(sampling=Sampling.NONE, thinking=Thinking.EFFORT_STRING)
+    if "moonshotai.kimi" in model_id:
+        return ModelRules(sampling=Sampling.NONE)
     if "meta.llama3-1-" in model_id:
         # Llama 3.1 rejects the toolChoice field.
         return ModelRules(tool_choice=False)
