@@ -12,4 +12,4 @@ cfn-lint==1.57.2
 # Checks the runtime lock and these pins against known vulnerabilities (CI).
 pip-audit==2.10.1
 # Regenerates src/requirements.txt from src/requirements.in; CI checks that the two agree.
-uv==0.13.0
+uv==0.13.4
