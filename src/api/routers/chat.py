@@ -37,9 +37,9 @@ async def chat_completions(
     if chat_request.model.lower().startswith("gpt-"):
         chat_request.model = DEFAULT_MODEL
 
-    # Exception will be raised if model not supported.
     model = BedrockModel()
-    # May refresh the model list with blocking boto3 calls.
+    # Raises for unsupported parameters; with a profile type disabled it may also list the
+    # models with blocking boto3 calls.
     await run_in_threadpool(model.validate, chat_request)
     if chat_request.stream:
         # Awaiting first lets request errors return a status code before the stream starts.

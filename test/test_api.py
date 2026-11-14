@@ -74,10 +74,15 @@ def test_health_check_needs_no_key(client):
     assert client.get("/health").status_code == 200
 
 
+def test_errors_use_the_openai_format(client):
+    response = client.get("/api/v1/models", headers={"Authorization": "Bearer wrong"})
+    assert response.json() == {"error": {"message": "Invalid API Key", "type": "authentication_error", "code": None}}
+
+
 def test_validation_error_is_json_without_internals(client):
     response = embed(client, model="amazon.titan-embed-text-v2:0")
     assert response.status_code == 400
-    assert "input" in response.json()["detail"]
+    assert "input" in response.json()["error"]["message"]
     assert "Traceback" not in response.text and "File " not in response.text
 
 
@@ -120,7 +125,7 @@ def test_validation_error_message_is_passed_through(client, runtime):
     runtime.converse.side_effect = client_error("ValidationException", "max_tokens is too large")
     response = chat(client)
     assert response.status_code == 400
-    assert "max_tokens is too large" in response.json()["detail"]
+    assert "max_tokens is too large" in response.json()["error"]["message"]
 
 
 def test_stream_request_errors_return_a_status_code(client, runtime):
@@ -137,7 +142,8 @@ def test_mid_stream_error_is_reported_as_an_event(client, runtime):
     runtime.converse_stream.return_value = {"stream": events()}
     response = chat(client, stream=True)
     assert response.status_code == 200
-    assert "slow down" in response.text
+    error = json.loads(response.text.split("data: ")[2])["error"]
+    assert "slow down" in error["message"] and error["type"] == "rate_limit_error"
 
 
 @pytest.mark.parametrize("arguments", ["{not json", "[1"])
@@ -407,21 +413,88 @@ def test_cohere_v4_through_an_inference_profile(client, runtime):
 # --- model list -----------------------------------------------------------------------
 
 
-def test_missing_model_triggers_one_rate_limited_refresh(client, runtime, monkeypatch):
+@pytest.fixture
+def listing(monkeypatch):
+    """Count model listings; the list holds CHAT_MODEL and a profile of Opus 5.5."""
     calls = []
 
-    def listing():
+    def fake_listing():
         calls.append(1)
-        return {CHAT_MODEL: {"modalities": ["TEXT"]}, "global.anthropic.claude-opus-6": {"modalities": ["TEXT"]}}
+        bedrock_module.profile_models[APP_PROFILE] = "anthropic.claude-opus-5-5"
+        return {CHAT_MODEL: {"modalities": ["TEXT"]}, APP_PROFILE: {"modalities": ["TEXT"]}}
 
-    monkeypatch.setattr(bedrock_module, "list_bedrock_models", listing)
-    monkeypatch.setattr(bedrock_module, "_model_list_refreshed_at", -1e9)
+    monkeypatch.setattr(bedrock_module, "list_bedrock_models", fake_listing)
+    monkeypatch.setattr(bedrock_module, "bedrock_model_list", {})
+    monkeypatch.setattr(bedrock_module, "profile_models", {})
+    monkeypatch.setattr(bedrock_module, "_model_list_refreshed_at", float("-inf"))
+    return calls
+
+
+APP_PROFILE = "arn:aws:bedrock:ap-northeast-2:123456789012:application-inference-profile/app"
+
+
+def test_text_chat_does_not_list_models(client, runtime, listing):
+    # Listing costs a second of the cold start; Bedrock rejects unknown ids by itself.
     runtime.converse.return_value = converse_result([{"text": "ok"}])
-
     assert chat(client, model="global.anthropic.claude-opus-6").status_code == 200
-    # A second unknown model within the interval does not hit Bedrock again.
+    assert listing == []
+
+
+def test_application_profile_rules_load_the_list_once(client, runtime, listing):
+    runtime.converse.return_value = converse_result([{"text": "ok"}])
+    assert chat(client, model=APP_PROFILE, temperature=0.5).status_code == 200
+    assert chat(client, model=APP_PROFILE).status_code == 200
+    assert listing == [1]
+    # The profile resolved to Opus 5.5, which takes no temperature.
+    assert "temperature" not in runtime.converse.call_args_list[0].kwargs["inferenceConfig"]
+
+
+def test_a_disabled_profile_type_is_enforced_with_a_rate_limited_list(client, runtime, listing, monkeypatch):
+    monkeypatch.setattr(bedrock_module, "ENABLE_APPLICATION_INFERENCE_PROFILES", False)
+    runtime.converse.return_value = converse_result([{"text": "ok"}])
+    assert chat(client, model=CHAT_MODEL).status_code == 200
     assert chat(client, model="no-such-model").status_code == 400
-    assert len(calls) == 1
+    # The second miss within the interval does not list again.
+    assert listing == [1]
+
+
+def test_get_model_loads_the_list_on_demand(client, listing):
+    assert client.get(f"/api/v1/models/{APP_PROFILE}", headers=AUTH).status_code == 200
+    assert client.get("/api/v1/models/no-such-model", headers=AUTH).status_code == 404
+    assert listing == [1]
+
+
+def test_an_image_loads_the_list_once_for_the_modality_check(client, runtime, listing):
+    runtime.converse.return_value = converse_result([{"text": "ok"}])
+    image = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": PNG}}]}
+    # CHAT_MODEL is listed as text only, so the image is refused before Bedrock is called.
+    assert chat(client, messages=[image]).status_code == 400
+    assert chat(client, messages=[image]).status_code == 400
+    assert listing == [1]
+    runtime.converse.assert_not_called()
+
+
+@pytest.mark.parametrize("model", ["global.openai.gpt-6.1-sol", "global.xai.grok-4.7"])
+def test_gpt_and_grok_get_reasoning_config_and_no_sampling(client, runtime, model):
+    runtime.converse.return_value = converse_result([{"text": "ok"}])
+    assert chat(client, model=model, temperature=0.2, top_p=0.9, reasoning_effort="high").status_code == 200
+    kwargs = runtime.converse.call_args.kwargs
+    assert kwargs["additionalModelRequestFields"] == {"reasoning_config": "high"}
+    assert "temperature" not in kwargs["inferenceConfig"] and "topP" not in kwargs["inferenceConfig"]
+
+
+def test_unknown_routes_and_methods_use_the_openai_error_format(client):
+    response = client.get("/api/v1/nowhere", headers=AUTH)
+    assert response.status_code == 404 and response.json()["error"]["type"] == "not_found_error"
+    response = client.delete("/api/v1/chat/completions", headers=AUTH)
+    assert response.status_code == 405 and response.json()["error"]["type"] == "api_error"
+
+
+def test_unhandled_errors_use_the_openai_error_format(runtime, monkeypatch):
+    monkeypatch.setattr(bedrock_module.BedrockModel, "validate", lambda self, request: 1 / 0)
+    response = chat(TestClient(app, raise_server_exceptions=False))
+    assert response.status_code == 500
+    assert response.json() == {"error": {"message": "Internal server error", "type": "api_error", "code": None}}
 
 
 def test_model_discovery_maps_profiles_to_models(monkeypatch):

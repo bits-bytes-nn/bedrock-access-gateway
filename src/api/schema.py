@@ -228,7 +228,24 @@ class EmbeddingsResponse(BaseModel):
 
 class ErrorMessage(BaseModel):
     message: str
+    # The OpenAI error type, e.g. invalid_request_error; SDKs show it with the message.
+    type: str = "api_error"
+    code: str | None = None
+
+
+# OpenAI error types by HTTP status, so OpenAI SDKs raise the matching error class.
+_ERROR_TYPES = {
+    400: "invalid_request_error",
+    401: "authentication_error",
+    403: "permission_error",
+    404: "not_found_error",
+    429: "rate_limit_error",
+}
 
 
 class Error(BaseModel):
     error: ErrorMessage
+
+    @classmethod
+    def for_status(cls, status_code: int, message: str) -> "Error":
+        return cls(error=ErrorMessage(message=message, type=_ERROR_TYPES.get(status_code, "api_error")))

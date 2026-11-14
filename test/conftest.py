@@ -9,7 +9,6 @@ import boto3
 _GATEWAY_SETTINGS = (
     "ALLOWED_ORIGINS",
     "API_KEY",
-    "API_KEY_PARAM_NAME",
     "API_KEY_SECRET_ARN",
     "API_ROUTE_PREFIX",
     "DEBUG",
@@ -29,7 +28,7 @@ for _name in _GATEWAY_SETTINGS:
 os.environ["API_KEY"] = "test-api-key"
 os.environ["AWS_REGION"] = "us-west-2"
 
-# api.models.bedrock creates boto3 clients and lists models at import time. Replace
+# api.models.bedrock and api.auth create boto3 clients at import time. Replace
 # the clients with mocks so the tests never reach AWS, whatever credentials are set.
 boto3.client = lambda *args, **kwargs: mock.MagicMock(
     name=f"boto3.client({args[0] if args else kwargs.get('service_name')})"

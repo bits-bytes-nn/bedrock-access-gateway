@@ -5,7 +5,8 @@ import re
 import struct
 import threading
 import time
-from abc import ABC
+import uuid
+from abc import ABC, abstractmethod
 from collections.abc import AsyncIterable
 from typing import Literal
 
@@ -18,7 +19,6 @@ from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 
 from api.image_url import parse_image_url
 from api.metrics import record_tokens
-from api.models.base import BaseChatModel, BaseEmbeddingsModel
 from api.models.model_rules import ModelRules, Sampling, Thinking, rules_for
 from api.schema import (
     AssistantMessage,
@@ -34,7 +34,6 @@ from api.schema import (
     EmbeddingsResponse,
     EmbeddingsUsage,
     Error,
-    ErrorMessage,
     Function,
     ImageContent,
     JsonSchemaFormat,
@@ -59,7 +58,8 @@ from api.setting import (
 logger = logging.getLogger(__name__)
 
 config = Config(
-    connect_timeout=60,
+    # A Regional endpoint connects in milliseconds; a long wait only delays the retry.
+    connect_timeout=10,
     # Below the 600 second Lambda and API Gateway limits, so a stalled stream fails with an
     # error event. A stalled non-streaming call is retried and still hits the Lambda limit.
     read_timeout=550,
@@ -80,6 +80,8 @@ _CLIENT_ERROR_STATUS = {
     "ServiceUnavailableException": (503, False),
     "ModelTimeoutException": (504, False),
     "ModelErrorException": (502, False),
+    # Raised mid-stream when the model fails after the response started.
+    "ModelStreamErrorException": (502, False),
 }
 
 
@@ -202,19 +204,20 @@ def list_bedrock_models() -> dict:
         profile_models = profiles
 
     if not model_list:
-        # Listing failed on the first attempt; serve the default model until a refresh succeeds.
+        # Listing failed with no earlier list; serve the default model until a refresh succeeds.
         model_list[DEFAULT_MODEL] = {"modalities": ["TEXT", "IMAGE"]}
 
     return model_list
 
 
-# Initialize the model list.
+# Loaded on first use rather than at startup: listing takes about a second of every cold
+# start, and a chat request needs it only for an image, an application inference profile or
+# a disabled profile type. Bedrock itself rejects model ids it does not know.
 bedrock_model_list: dict = {}
-bedrock_model_list = list_bedrock_models()
-_model_list_refreshed_at = time.monotonic()
+_model_list_refreshed_at = float("-inf")
 _model_list_lock = threading.Lock()
 # A model missing from the list triggers a refresh at most this often, so a model or
-# profile enabled after cold start (or a failed first listing) recovers on its own.
+# profile enabled later (or a failed listing) recovers on its own.
 MODEL_LIST_REFRESH_INTERVAL_SECONDS = 60
 
 
@@ -230,7 +233,7 @@ def refresh_model_list(force: bool = False) -> bool:
 
 
 def is_model_listed(model_id: str) -> bool:
-    """Whether a model is listed, refreshing the list (rate limited) when it is not."""
+    """Whether a model is listed, loading or refreshing the list (rate limited) when it is not."""
     if model_id in bedrock_model_list:
         return True
     if refresh_model_list():
@@ -238,7 +241,7 @@ def is_model_listed(model_id: str) -> bool:
     return model_id in bedrock_model_list
 
 
-class BedrockModel(BaseChatModel):
+class BedrockModel:
     def __init__(self):
         # Per-stream state; a new BedrockModel is created for every request.
         self.think_emitted = False
@@ -246,6 +249,26 @@ class BedrockModel(BaseChatModel):
         self.reasoning_tokens = 0
         # Reasoning is returned as <think> text unless that would break a JSON response.
         self.reasoning_in_content = True
+
+    @staticmethod
+    def generate_message_id() -> str:
+        return "chatcmpl-" + str(uuid.uuid4())[:8]
+
+    @staticmethod
+    def stream_response_to_bytes(response: ChatStreamResponse | Error | None = None) -> bytes:
+        """One server-sent event: a chunk, an error, or the closing [DONE] when None."""
+        if isinstance(response, Error):
+            logger.error("Stream error: %s", response.error.message)
+            data = response.model_dump_json()
+        elif isinstance(response, ChatStreamResponse):
+            # Set here so that exclude_unset still emits them.
+            response.system_fingerprint = "fp"
+            response.object = "chat.completion.chunk"
+            response.created = int(time.time())
+            data = response.model_dump_json(exclude_unset=True)
+        else:
+            data = "[DONE]"
+        return f"data: {data}\n\n".encode()
 
     def list_models(self) -> list[str]:
         """Always refresh the latest model list"""
@@ -256,6 +279,9 @@ class BedrockModel(BaseChatModel):
         """Perform basic validation on requests. Blocking: may refresh the model list."""
         if chat_request.n is not None and chat_request.n > 1:
             raise HTTPException(status_code=400, detail="n greater than 1 is not supported")
+        # Only a disabled profile type needs the list; otherwise Bedrock rejects unknown ids.
+        if ENABLE_CROSS_REGION_INFERENCE and ENABLE_APPLICATION_INFERENCE_PROFILES:
+            return
         if not is_model_listed(chat_request.model):
             logger.warning("Unsupported model: %s", chat_request.model)
             if "application-inference-profile" in chat_request.model:
@@ -273,7 +299,13 @@ class BedrockModel(BaseChatModel):
 
     @staticmethod
     def _rules(model_id: str) -> ModelRules:
-        """Request rules for a model id, resolving inference profiles to their model first."""
+        """Request rules for a model id, resolving inference profiles to their model first.
+
+        System defined profile ids contain their model id; an application inference profile
+        ARN does not, so its model comes from the (lazily loaded) profile listing.
+        """
+        if model_id not in profile_models and ":application-inference-profile/" in model_id:
+            is_model_listed(model_id)
         return rules_for(profile_models.get(model_id, model_id))
 
     async def _invoke_bedrock(self, chat_request: ChatRequest, stream=False):
@@ -377,7 +409,7 @@ class BedrockModel(BaseChatModel):
         except Exception as e:
             # Headers are already sent, so the error can only be reported as an event.
             error = bedrock_error_to_http(e, chat_request.model)
-            yield self.stream_response_to_bytes(Error(error=ErrorMessage(message=str(error.detail))))
+            yield self.stream_response_to_bytes(Error.for_status(error.status_code, str(error.detail)))
         finally:
             # Also runs when the client disconnects, so the Bedrock connection is not left open.
             close = getattr(stream, "close", None)
@@ -918,7 +950,7 @@ class BedrockModel(BaseChatModel):
 
     @staticmethod
     def is_supported_modality(model_id: str, modality: str = "IMAGE") -> bool:
-        return modality in bedrock_model_list.get(model_id, {}).get("modalities", [])
+        return is_model_listed(model_id) and modality in bedrock_model_list.get(model_id, {}).get("modalities", [])
 
     def _convert_tool_spec(self, func: Function) -> dict:
         tool_spec = {
@@ -975,9 +1007,13 @@ class BedrockModel(BaseChatModel):
         return None
 
 
-class BedrockEmbeddingsModel(BaseEmbeddingsModel, ABC):
+class BedrockEmbeddingsModel(ABC):
     # Same cap as the OpenAI embeddings API.
     MAX_INPUTS = 2048
+
+    @abstractmethod
+    def embed(self, embeddings_request: EmbeddingsRequest) -> EmbeddingsResponse:
+        """Embed the request's inputs with one Bedrock model."""
 
     def _input_texts(self, embeddings_request: EmbeddingsRequest) -> list[str]:
         """Normalize the OpenAI ``input`` field to a list of texts.

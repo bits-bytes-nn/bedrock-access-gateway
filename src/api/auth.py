@@ -8,15 +8,9 @@ from botocore.exceptions import ClientError
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-api_key_param = os.environ.get("API_KEY_PARAM_NAME")
 api_key_secret_arn = os.environ.get("API_KEY_SECRET_ARN")
 api_key_env = os.environ.get("API_KEY")
-if api_key_param:
-    # For backward compatibility.
-    # Please now use secrets manager instead.
-    ssm = boto3.client("ssm")
-    api_key = ssm.get_parameter(Name=api_key_param, WithDecryption=True)["Parameter"]["Value"]
-elif api_key_secret_arn:
+if api_key_secret_arn:
     sm = boto3.client("secretsmanager")
     try:
         response = sm.get_secret_value(SecretId=api_key_secret_arn)

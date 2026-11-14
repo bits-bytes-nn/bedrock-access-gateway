@@ -6,8 +6,10 @@ from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api.routers import chat, embeddings, model
+from api.schema import Error
 from api.setting import ALLOWED_ORIGINS, API_ROUTE_PREFIX, DESCRIPTION, SUMMARY, TITLE, VERSION
 
 config = {
@@ -48,6 +50,23 @@ async def health():
     return {"status": "OK"}
 
 
+def error_response(status_code: int, message: str, headers: dict | None = None) -> JSONResponse:
+    """An error in the OpenAI format: {"error": {"message", "type", "code"}}."""
+    return JSONResponse(Error.for_status(status_code, message).model_dump(), status_code=status_code, headers=headers)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request, exc):
+    return error_response(exc.status_code, str(exc.detail), exc.headers)
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request, exc):
+    # Logged with the traceback; the caller gets no internals.
+    logging.getLogger(__name__).error("Unhandled error: %s %s", request.method, request.url.path, exc_info=exc)
+    return error_response(500, "Internal server error")
+
+
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request, exc):
     # Report where and why validation failed, without echoing the input values or
@@ -59,7 +78,7 @@ async def validation_exception_handler(request, exc):
     logging.getLogger(__name__).warning(
         "Request validation failed: %s %s - %s", request.method, request.url.path, detail
     )
-    return JSONResponse({"detail": detail or "Invalid request"}, status_code=400)
+    return error_response(400, detail or "Invalid request")
 
 
 if __name__ == "__main__":
