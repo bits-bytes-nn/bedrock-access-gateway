@@ -73,9 +73,9 @@ Parameters:
     Description: Alarm when Lambda invocations in one hour exceed this (a leaked key or a runaway client).
   ServerErrorsPerHour:
     Type: Number
-    Default: 10
+    Default: 5
     MinValue: 1
-    Description: Alarm when the API returns more than this many 5XX responses in one hour.
+    Description: Alarm when the API returns at least this many 5XX responses in one hour. OpenAI SDKs retry a failed call twice, so one failed request can count 3; raise it with the traffic.
   TokenAlarmPerHour:
     Type: String
     Default: ""
@@ -132,7 +132,7 @@ Parameters:
     AllowedValues:
       - "true"
       - "false"
-    Description: Write API Gateway access logs (request id, source IP, method, path, status, response size, integration latency, protocol, TLS version, API Gateway error message; no headers or bodies) to /aws/apigateway/<stack name>-access. Recommended. Requires the account-level API Gateway CloudWatch Logs role (AWS::ApiGateway::Account, e.g. from deployment/AccountGuardrails.template) in this Region, or the stage update fails; hence the default "false".
+    Description: Write API Gateway access logs (request id, source IP, method, path, status, response size, response and integration latency, integration status, protocol, TLS version, API Gateway error message; no headers or bodies) to /aws/apigateway/<stack name>-access. Recommended. Requires the account-level API Gateway CloudWatch Logs role (AWS::ApiGateway::Account, e.g. from deployment/AccountGuardrails.template) in this Region, or the stage update fails; hence the default "false".
   AccessLogRetentionInDays:
     Type: Number
     Default: 30
@@ -169,8 +169,6 @@ Resources:
             Principal:
               Service: lambda.amazonaws.com
         Version: "2012-10-17"
-      ManagedPolicyArns:
-        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
       Tags: !If
         - HasCostTag
         - - Key: !Ref CostTagKey
@@ -193,12 +191,20 @@ Resources:
             Effect: Allow
             Resource:
               - !Sub "arn:${AWS::Partition}:bedrock:*::foundation-model/*"
-              - !Sub "arn:${AWS::Partition}:bedrock:*:*:inference-profile/*"
-              - !Sub "arn:${AWS::Partition}:bedrock:*:*:application-inference-profile/*"
+              # Profiles are invoked under this account's ARN, in any of their Regions.
+              - !Sub "arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*"
+              - !Sub "arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:application-inference-profile/*"
           - Action:
               - secretsmanager:GetSecretValue
             Effect: Allow
             Resource: !Ref ApiKeySecretArn
+          # Only the function's own log group (AWSLambdaBasicExecutionRole would allow every group
+          # and let Lambda recreate the default /aws/lambda/<function name> group).
+          - Action:
+              - logs:CreateLogStream
+              - logs:PutLogEvents
+            Effect: Allow
+            Resource: !GetAtt ProxyApiHandlerLogGroup.Arn
         Version: "2012-10-17"
       PolicyName: ProxyApiHandlerServiceRoleDefaultPolicy
       Roles:
@@ -273,8 +279,10 @@ Resources:
         info:
           title: BedrockProxyApi
           version: "1.0"
+        # Only the application's routes reach the function (API_ROUTE_PREFIX below); API Gateway
+        # answers every other path, such as scanners probing the stage root, without invoking it.
         paths:
-          /{proxy+}:
+          /v1/{proxy+}:
             x-amazon-apigateway-any-method:
               parameters:
                 - name: proxy
@@ -282,18 +290,6 @@ Resources:
                   required: true
                   schema:
                     type: string
-              x-amazon-apigateway-integration:
-                type: aws_proxy
-                httpMethod: POST
-                uri: !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2021-11-15/functions/${ProxyApiHandler.Arn}/response-streaming-invocations"
-                passthroughBehavior: when_no_match
-                timeoutInMillis: 600000
-                responseTransferMode: STREAM
-              responses:
-                default:
-                  description: Default response
-          /:
-            x-amazon-apigateway-any-method:
               x-amazon-apigateway-integration:
                 type: aws_proxy
                 httpMethod: POST
@@ -315,8 +311,8 @@ Resources:
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*"
 
   # API Gateway Deployment. CloudFormation does not redeploy an unchanged Deployment,
-  # so after editing the RestApi Body, rename this resource to publish the change.
-  ApiDeployment:
+  # so after editing the RestApi Body, give this resource a new name to publish the change.
+  ApiDeploymentV1Routes:
     Type: AWS::ApiGateway::Deployment
     Properties:
       RestApiId: !Ref RestApi
@@ -333,7 +329,7 @@ Resources:
     Type: AWS::ApiGateway::Stage
     Properties:
       RestApiId: !Ref RestApi
-      DeploymentId: !Ref ApiDeployment
+      DeploymentId: !Ref ApiDeploymentV1Routes
       StageName: api
       Description: API Stage with streaming support
       MethodSettings:
@@ -345,7 +341,7 @@ Resources:
       AccessLogSetting: !If
         - HasAccessLogs
         - DestinationArn: !GetAtt ApiAccessLogGroup.Arn
-          Format: '{"requestId":"$context.requestId","ip":"$context.identity.sourceIp","requestTime":"$context.requestTime","httpMethod":"$context.httpMethod","resourcePath":"$context.resourcePath","status":"$context.status","responseLength":"$context.responseLength","integrationLatency":"$context.integrationLatency","protocol":"$context.protocol","tlsVersion":"$context.tlsVersion","errorMessage":"$context.error.message"}'
+          Format: '{"requestId":"$context.requestId","ip":"$context.identity.sourceIp","requestTime":"$context.requestTime","httpMethod":"$context.httpMethod","path":"$context.path","status":"$context.status","responseLength":"$context.responseLength","responseLatency":"$context.responseLatency","integrationLatency":"$context.integrationLatency","integrationStatus":"$context.integration.status","protocol":"$context.protocol","tlsVersion":"$context.tlsVersion","errorMessage":"$context.error.message"}'
         - !Ref AWS::NoValue
 
   # Alarms, sent by email (and their recovery) when AlarmEmail is set.
@@ -401,7 +397,7 @@ Resources:
     Type: AWS::CloudWatch::Alarm
     Condition: HasAlarmEmail
     Properties:
-      AlarmDescription: !Sub "More than ${ServerErrorsPerHour} 5XX responses from the gateway in an hour."
+      AlarmDescription: !Sub "At least ${ServerErrorsPerHour} 5XX responses from the gateway in an hour."
       Namespace: AWS/ApiGateway
       MetricName: 5XXError
       Dimensions:
@@ -413,7 +409,7 @@ Resources:
       Period: 3600
       EvaluationPeriods: 1
       Threshold: !Ref ServerErrorsPerHour
-      ComparisonOperator: GreaterThanThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlarmTopic]
       OKActions: [!Ref AlarmTopic]

@@ -1,3 +1,6 @@
+# A named stage, so Dependabot updates the adapter version like the base image.
+FROM public.ecr.aws/awsguru/aws-lambda-adapter:0.9.1 AS lambda-adapter
+
 FROM public.ecr.aws/lambda/python:3.12
 
 # Apply the latest OS security patches available at build time so rebuilt
@@ -5,7 +8,7 @@ FROM public.ecr.aws/lambda/python:3.12
 RUN dnf upgrade -y && dnf clean all
 
 # Add Lambda Web Adapter for API Gateway response streaming
-COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:0.9.1 /lambda-adapter /opt/extensions/lambda-adapter
+COPY --from=lambda-adapter /lambda-adapter /opt/extensions/lambda-adapter
 
 # Dependencies first, so code changes reuse the cached dependency layer.
 COPY requirements.txt .

@@ -22,6 +22,13 @@ jobs:
             requirements-dev.txt
             src/requirements.txt
       - run: pip install -r requirements-dev.txt
+      # The lock must be what requirements.in resolves to (uv keeps the pinned versions it can),
+      # so an edit to one without the other, e.g. by Dependabot, fails here.
+      - name: The runtime lock matches requirements.in
+        run: |
+          uv pip compile src/requirements.in -o src/requirements.txt --quiet \
+            --python-version 3.12 --python-platform aarch64-manylinux_2_34
+          git diff --exit-code src/requirements.txt
       - run: ruff check .
       - run: ruff format --check .
       # The floor sits just below the current coverage (95%), so a drop fails the build.

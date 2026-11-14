@@ -255,8 +255,9 @@ Resources:
             Effect: Allow
             Resource:
               - !Sub "arn:${AWS::Partition}:bedrock:*::foundation-model/*"
-              - !Sub "arn:${AWS::Partition}:bedrock:*:*:inference-profile/*"
-              - !Sub "arn:${AWS::Partition}:bedrock:*:*:application-inference-profile/*"
+              # Profiles are invoked under this account's ARN, in any of their Regions.
+              - !Sub "arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*"
+              - !Sub "arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:application-inference-profile/*"
         Version: "2012-10-17"
       PolicyName: ProxyTaskRoleDefaultPolicy933321B8
       Roles:
@@ -273,7 +274,6 @@ Resources:
     Properties:
       CapacityProviders:
         - FARGATE
-        - FARGATE_SPOT
       Cluster:
         Ref: ProxyBedrockCluster893F4261
       DefaultCapacityProviderStrategy: []
@@ -330,13 +330,14 @@ Resources:
                   - ""
                   - - Ref: ApiKeySecretArn
                     - ":api_key::"
-      Cpu: "1024"
+      # The proxy waits on Bedrock most of the time; the Lambda deployment peaks below 200 MB.
+      Cpu: "512"
       ExecutionRoleArn:
         Fn::GetAtt:
           - ProxyExecRole6947A5BE
           - Arn
       Family: BedrockProxyFargateProxyTaskDefCD902792
-      Memory: "2048"
+      Memory: "1024"
       NetworkMode: awsvpc
       RequiresCompatibilities:
         - FARGATE
@@ -356,10 +357,6 @@ Resources:
       Cluster:
         Ref: ProxyBedrockCluster893F4261
       DeploymentConfiguration:
-        Alarms:
-          AlarmNames: []
-          Enable: false
-          Rollback: false
         # Roll back a deployment whose tasks keep failing instead of retrying forever.
         DeploymentCircuitBreaker:
           Enable: true

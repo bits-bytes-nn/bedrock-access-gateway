@@ -35,8 +35,9 @@ read -r -p "Enter image tag (default: ${DEFAULT_TAG}): " TAG
 TAG=${TAG:-$DEFAULT_TAG}
 
 # Get AWS region
-read -r -p "Enter AWS region (default: us-east-1): " AWS_REGION
-AWS_REGION=${AWS_REGION:-us-east-1}
+DEFAULT_REGION="${AWS_REGION:-us-east-1}"
+read -r -p "Enter AWS region (default: ${DEFAULT_REGION}): " AWS_REGION
+AWS_REGION=${AWS_REGION:-$DEFAULT_REGION}
 
 echo ""
 echo "Configuration:"
@@ -53,10 +54,11 @@ fi
 echo ""
 
 # Acknowledgment about ECR repository creation
-echo "ℹ️  NOTICE: This script will automatically create ECR repositories if they don't exist."
-echo "   The repositories will be created with the following default settings:"
-echo "   - Image tag mutability: MUTABLE (allows overwriting tags)"
-echo "   - Image scanning: Disabled"
+echo "NOTICE: This script will automatically create ECR repositories if they don't exist."
+echo "   New repositories are created with the following settings (existing ones keep theirs;"
+echo "   with immutable tags, pushing a tag a second time fails):"
+echo "   - Image tag mutability: IMMUTABLE (a pushed tag always names the same image)"
+echo "   - Image scanning: on push"
 echo "   - Encryption: AES256 (AWS managed encryption)"
 echo ""
 echo "   You can modify these settings later in the AWS ECR Console if needed."
@@ -107,7 +109,8 @@ build_and_push_image() {
     echo "Creating ECR repository if it doesn't exist..."
     # Create ECR repository if it doesn't exist
     if ! aws ecr describe-repositories --repository-names "${IMAGE_NAME}" --region "$REGION" >/dev/null 2>&1; then
-        aws ecr create-repository --repository-name "${IMAGE_NAME}" --region "$REGION" >/dev/null
+        aws ecr create-repository --repository-name "${IMAGE_NAME}" --region "$REGION" \
+            --image-tag-mutability IMMUTABLE --image-scanning-configuration scanOnPush=true >/dev/null
     fi
 
     echo "Logging in to ECR..."
@@ -121,7 +124,7 @@ build_and_push_image() {
     # Push the image to ECR
     docker push "$REPOSITORY_URI:$TAG"
 
-    echo "✅ Successfully pushed $IMAGE_NAME:$TAG to $REPOSITORY_URI"
+    echo "Successfully pushed $IMAGE_NAME:$TAG to $REPOSITORY_URI"
     echo ""
 }
 
@@ -132,7 +135,7 @@ echo "Building and pushing ECS/Fargate image..."
 build_and_push_image "$ECS_REPO" "$TAG" "../src/Dockerfile_ecs"
 
 echo "================================================"
-echo "✅ All images successfully pushed!"
+echo "All images successfully pushed!"
 echo "================================================"
 echo ""
 echo "Your container image URIs:"

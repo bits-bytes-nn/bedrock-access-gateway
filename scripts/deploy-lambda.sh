@@ -17,6 +17,9 @@
 # rollbacks), and before a deploy it tags the image the stack is running, so
 # --preview builds cannot expire the running image or the rollback targets.
 #
+# Finally it calls the API without a key and expects the application's 401; anything else
+# fails the script and prints the IMAGE_URI rollback command for the image that ran before.
+#
 # Usage:
 #   AWS_REGION=ap-northeast-2 scripts/deploy-lambda.sh             # build, push and deploy
 #   AWS_REGION=ap-northeast-2 scripts/deploy-lambda.sh --preview   # stop at a change set
@@ -222,20 +225,63 @@ warn_if_unprotected() {
     fi
 }
 
+# Sets running_uri to the image the stack runs now, or "" when the stack does not exist yet.
+# Other errors (expired credentials, a denied call) stop the script.
+read_running_image() {
+    local output
+    if ! output="$(aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name "$stack_name" \
+        --query "Stacks[0].Parameters[?ParameterKey=='ContainerImageUri'].ParameterValue | [0]" \
+        --output text 2>&1)"; then
+        if [[ "$output" == *"does not exist"* ]]; then
+            running_uri=""
+            return
+        fi
+        echo "$output" >&2
+        exit 1
+    fi
+    # --output text prints "None" for a missing value.
+    running_uri="${output/#None/}"
+}
+
 # Tags the image the stack runs now, if it has no deployed-* tag yet (it was deployed before this
 # script tagged deployments), so it stays available as a rollback target.
 tag_running_image() {
-    local running tags
-    running="$(aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name "$stack_name" \
-        --query "Stacks[0].Parameters[?ParameterKey=='ContainerImageUri'].ParameterValue" --output text 2>/dev/null)" || return 0
-    if [[ "$running" != */"${repository}"@sha256:* ]]; then
+    local tags
+    if [[ "$running_uri" != */"${repository}"@sha256:* ]]; then
         return
     fi
-    tags="$(aws ecr describe-images --region "$AWS_REGION" --repository-name "$repository" \
-        --image-ids "imageDigest=${running#*@}" --query 'imageDetails[0].imageTags' --output text 2>/dev/null)" || return 0
-    if [[ "$tags" != *deployed-* ]]; then
-        tag_deployed "$running"
+    if ! tags="$(aws ecr describe-images --region "$AWS_REGION" --repository-name "$repository" \
+        --image-ids "imageDigest=${running_uri#*@}" --query 'imageDetails[0].imageTags' --output text 2>&1)"; then
+        if [[ "$tags" == *ImageNotFoundException* ]]; then
+            echo "NOTICE: the running image ${running_uri} is no longer in ECR." >&2
+            return
+        fi
+        echo "$tags" >&2
+        exit 1
     fi
+    if [[ "$tags" != *deployed-* ]]; then
+        tag_deployed "$running_uri"
+    fi
+}
+
+# Calls the deployed API without a key. The application's 401 in the OpenAI error format shows the
+# function started (settings, API key secret) and API Gateway routes to it, without handling the key.
+# API Gateway's own 403 (no matching route), a 5XX or no answer means it does not.
+smoke_test() {
+    local base_url response status
+    base_url="$(aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name "$stack_name" \
+        --query "Stacks[0].Outputs[?OutputKey=='APIBaseUrl'].OutputValue | [0]" --output text)"
+    response="$(curl --silent --max-time 60 --retry 3 --retry-all-errors --write-out '\n%{http_code}' \
+        "${base_url}/models" || true)"
+    status="${response##*$'\n'}"
+    if [[ "$status" != 401 || "$response" != *'"authentication_error"'* ]]; then
+        echo "Smoke test failed: GET ${base_url}/models without a key returned ${status:-nothing}, not the application's 401." >&2
+        if [[ "$running_uri" == *@sha256:* && "$running_uri" != "$image_uri" ]]; then
+            echo "To roll back the image (the template stays as deployed): AWS_REGION=${AWS_REGION} IMAGE_URI=${running_uri} $0" >&2
+        fi
+        exit 1
+    fi
+    echo "Smoke test passed: ${base_url}/models answers 401 without a key"
 }
 
 # Sets image_uri. Not called through $(...), where bash would ignore errexit.
@@ -283,11 +329,13 @@ if [[ -n "${IMAGE_URI:-}" ]]; then
     fi
     require_committed "$template"
     image_uri="$IMAGE_URI"
+    read_running_image
     configure_repository
     tag_running_image
 else
     require_committed src "$template"
     require_ci_success
+    read_running_image
     build_and_push
 fi
 
@@ -326,3 +374,4 @@ if [[ ! "$stack_status" =~ ^(CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COM
     exit 1
 fi
 tag_deployed "$image_uri"
+smoke_test

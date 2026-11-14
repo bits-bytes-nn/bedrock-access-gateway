@@ -1,8 +1,8 @@
 version: 2
 updates:
   # Runtime lock (src/requirements.txt, generated from src/requirements.in) and the dev pins.
-  # After merging a runtime update, regenerate the lock with the uv command in requirements.in
-  # if the update needs new transitive versions.
+  # CI fails a runtime update whose lock does not match requirements.in; regenerate the lock
+  # on the PR branch with the uv command in requirements.in before merging.
   - package-ecosystem: pip
     directories:
       - /src
