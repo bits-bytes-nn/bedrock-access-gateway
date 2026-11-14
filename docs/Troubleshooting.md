@@ -16,25 +16,29 @@ The Fargate tasks log to `/ecs/<stack name>-proxy-api`, also with the `LogRetent
 
 ## Error format
 
-Errors are returned as JSON with a `detail` field and an HTTP status:
+Errors are returned in the OpenAI format with an HTTP status, so OpenAI SDKs raise the matching error
+(`BadRequestError`, `AuthenticationError`, `RateLimitError`, ...) with the message:
 
 ```json
-{"detail": "Unsupported model nope, please use models API to get a list of supported models"}
+{"error": {"message": "The provided model identifier is invalid.", "type": "invalid_request_error", "code": null}}
 ```
 
-Once a streaming response has started, an error can only be sent as an event inside the stream:
+Once a streaming response has started, an error can only be sent as an event inside the stream, in the same
+format:
 
 ```
-data: {"error": {"message": "..."}}
+data: {"error": {"message": "...", "type": "rate_limit_error", "code": null}}
 ```
 
 Request errors (unknown model, invalid parameters) are detected before the stream starts and return a normal
-HTTP status.
+HTTP status. The gateway passes model ids to Bedrock as given, so an unknown or misspelled id comes back as
+Bedrock's `ValidationException`; `GET /models` lists the ids that work.
 
 | Status | Cause |
 |---|---|
 | `400` | Invalid request, unsupported model or parameter, or a Bedrock `ValidationException` (its message is included) |
-| `401` / `403` | Missing or wrong API key (`Invalid API Key`, `Not authenticated`) |
+| `401` | Missing or wrong API key (`Invalid API Key`, `Not authenticated`) |
+| `403` `{"message":"Missing Authentication Token"}` | Not from the gateway: API Gateway has no route for the path. The base URL must end in `/api/v1` |
 | `403` | Bedrock denied access to the model. The message is generic; the full error, including the role, is in the logs |
 | `404` | Unknown model id in `GET /models/{id}`, or a Bedrock `ResourceNotFoundException` |
 | `413` | A remote image is larger than `IMAGE_URL_MAX_SIZE_MB` |
@@ -48,7 +52,7 @@ HTTP status.
 
 The application reads the API key when it starts and stops if it cannot:
 
-- `API Key is not configured`: none of `API_KEY_SECRET_ARN`, `API_KEY_PARAM_NAME` or `API_KEY` is set.
+- `API Key is not configured`: neither `API_KEY_SECRET_ARN` nor `API_KEY` is set.
 - `Unable to retrieve API KEY`: the secret ARN is wrong, or the function role cannot read it. The stack needs the
   full ARN, including the 6-character suffix Secrets Manager adds to the name.
 - `Please ensure the secret is a JSON string with an "api_key" field`: store the secret as key/value with the
@@ -56,12 +60,14 @@ The application reads the API key when it starts and stops if it cannot:
 - `... must be true or false` or `... must be a positive integer`: a setting has an invalid value, see
   [Configuration](../README.md#configuration).
 
-### Unsupported model
+### Unknown model (`The provided model identifier is invalid`)
 
-The model must be listed by `GET /models`, which shows the foundation models and inference profiles available
-in the Region. A model enabled after the function started is picked up automatically on the first request that
-names it. Many current models are only available through an inference profile; use the profile id
-(`global.anthropic.claude-opus-5-5`, `global.cohere.embed-v4:0`) rather than the foundation model id.
+`GET /models` lists the foundation models and inference profiles available in the Region; a model enabled
+after the function started shows up there without a restart. Many current models are only available through
+an inference profile; use the profile id (`global.anthropic.claude-opus-5-5`, `global.cohere.embed-v4:0`)
+rather than the foundation model id. With `ENABLE_CROSS_REGION_INFERENCE` or
+`ENABLE_APPLICATION_INFERENCE_PROFILES` set to `false`, the gateway itself rejects ids that are not in that
+list (`Unsupported model ...`).
 
 ### Access denied (403)
 
@@ -73,9 +79,8 @@ names it. Many current models are only available through an inference profile; u
 
 Newer models reject some OpenAI parameters. The gateway adjusts requests for the models it knows (see
 [`src/api/models/model_rules.py`](../src/api/models/model_rules.py)): for example it drops `temperature` and
-`top_p` for Claude 5 models. If a model returns an error such as `` `temperature` is deprecated for this model``,
+`top_p` for Claude 5, OpenAI GPT-5 and later, Grok and Kimi models. If a model returns an error such as `` `temperature` is deprecated for this model``,
 its family may need a rule; see [Supporting a new model family](../README.md#supporting-a-new-model-family).
-OpenAI GPT models on Bedrock reject `temperature` and `max_tokens`; use `max_completion_tokens`.
 
 ### Throttling (429)
 

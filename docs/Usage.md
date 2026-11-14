@@ -1,5 +1,3 @@
-[中文](./Usage_CN.md) (may lag behind this English guide)
-
 # Usage Guide
 
 Assuming you have set up below environment variables after deployed:
@@ -37,13 +35,13 @@ curl -s $OPENAI_BASE_URL/models -H "Authorization: Bearer $OPENAI_API_KEY" | jq 
 [
   ...
   {
-    "id": "anthropic.claude-3-5-sonnet-20240620-v1:0",
+    "id": "global.anthropic.claude-sonnet-5-5",
     "created": 1734416893,
     "object": "model",
     "owned_by": "bedrock"
   },
   {
-    "id": "us.anthropic.claude-3-5-sonnet-20240620-v1:0",
+    "id": "global.anthropic.claude-opus-5-5",
     "created": 1734416893,
     "object": "model",
     "owned_by": "bedrock"
@@ -425,8 +423,8 @@ gateway expresses it depends on the model family:
 |---|---|---|
 | Claude Opus 4.7, Opus 4.8 and Claude 5.x | Adaptive thinking: `thinking.type: adaptive` with `output_config.effort` | `max_tokens` is not required. These models reject `temperature` and `top_p`, so both are dropped. |
 | Claude 3.7 Sonnet to Claude Opus 4.6 | Extended thinking with `budget_tokens` of 30% (low), 60% (medium) or 80% (high) of `max_tokens`, at least 1,024 | `max_tokens` (or `max_completion_tokens`) is required and must be above 1,024. While thinking, `temperature` and `top_p` are dropped and a forced tool choice falls back to `auto`, which Bedrock requires. |
-| DeepSeek V3 | `reasoning_config` set to the effort string | |
-| DeepSeek R1, OpenAI GPT, Kimi, GLM | Ignored; these models reason on their own | |
+| DeepSeek V3, OpenAI GPT-5 and later, xAI Grok | `reasoning_config` set to the effort string | GPT-5 and later, Grok and Kimi reject `temperature` and `top_p`, so both are dropped. |
+| DeepSeek R1, Kimi, GLM | Ignored; these models reason on their own | |
 | Claude 3.5 and earlier | Ignored; no extended thinking | |
 
 Other per-model adjustments the gateway makes (see [`model_rules.py`](../src/api/models/model_rules.py)):

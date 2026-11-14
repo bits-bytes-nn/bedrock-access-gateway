@@ -89,17 +89,16 @@ ENABLE_IMAGE_URL_FETCH=false
 IMAGE_URL_MAX_SIZE_MB=5
 ```
 
-For the Lambda stack, set them with the `EnableImageUrlFetch` and `ImageUrlAllowedHosts` stack parameters, so a
-later stack update does not undo them. For the Fargate stack, set them as environment variables on the task
-definition.
+Set them with the `EnableImageUrlFetch` and `ImageUrlAllowedHosts` stack parameters of either template, so a
+later stack update does not undo them.
 
 In addition:
 
 - **Scope the task role.** This is the control that limits the damage if the credential endpoint is ever
   reached. The Lambda template grants the role only `bedrock:InvokeModel`,
   `bedrock:InvokeModelWithResponseStream`, `bedrock:ListFoundationModels`,
-  `bedrock:ListInferenceProfiles` and `secretsmanager:GetSecretValue` on the API key secret (plus
-  CloudWatch Logs). Keep it that narrow; credentials obtained through any future SSRF-style issue then grant
+  `bedrock:ListInferenceProfiles` and `secretsmanager:GetSecretValue` on the API key secret (plus writing to
+  its own log group). Keep it that narrow; credentials obtained through any future SSRF-style issue then grant
   nothing beyond model invocation.
 - **Restrict egress** to limit which VPC-internal services and internet hosts the task can reach. Note
   the limit of this control: security groups do **not** filter link-local traffic, so an egress rule

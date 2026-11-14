@@ -5,6 +5,10 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
 ## Unreleased
 
 ### Security
+- Lambda template: API Gateway routes only `/v1/*` to the function; other paths (scanners on the stage root,
+  FastAPI's `/docs`) get API Gateway's 403 without invoking it. The role writes only to the function's log group
+  instead of `AWSLambdaBasicExecutionRole` (any log group), and inference profile ARNs are limited to the
+  stack's account in both templates.
 - `certifi` 2026.10.23 (GHSA-6q48-6c7w-9gw2, critical in Amazon Inspector for the Lambda image).
 - Lambda template: the API accepts TLS 1.2 and later (`ApiSecurityPolicy`, default
   `SecurityPolicy_TLS13_1_2_2021_06`, with `ApiEndpointAccessMode` `BASIC`) instead of the Regional default
@@ -67,6 +71,27 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
 - `requirements-dev.txt`, pytest configuration and a CI workflow (ruff and pytest).
 
 ### Changed
+- Errors use the OpenAI format `{"error": {"message", "type", "code"}}` instead of `{"detail"}`, also for errors
+  inside a stream, so OpenAI SDKs raise the matching error class with the message.
+- The model list is loaded on first use (`GET /models`, an image, an application inference profile) instead of
+  at startup, which took about a second of every cold start. Chat requests pass model ids to Bedrock as given,
+  which rejects unknown ids; the gateway checks the list only when `ENABLE_CROSS_REGION_INFERENCE` or
+  `ENABLE_APPLICATION_INFERENCE_PROFILES` is `false`. A failed listing no longer rejects text requests to
+  models other than the default for a minute (images and application profiles still need a listing).
+- OpenAI GPT-5 and later, xAI Grok and Moonshot Kimi no longer receive `temperature` and `top_p`, which they
+  reject; for GPT and Grok, `reasoning_effort` becomes `reasoning_config`.
+- Bedrock connect timeout 10 seconds instead of 60; unhandled errors also use the OpenAI error format.
+- Lambda template: access logs record the request path, response latency and integration status instead of
+  the route template; the 5XX alarm fires at `ServerErrorsPerHour` responses instead of above it, and its
+  default is 5 instead of 10, which a single client's outage did not reach. Existing stacks keep their value
+  until it is passed in `PARAMETERS`.
+- `scripts/deploy-lambda.sh` checks the deployed API (the application's 401 without a key) and prints the
+  rollback command if it does not answer; AWS errors while reading the running image now stop it instead of being ignored.
+- `scripts/push-to-ecr.sh` creates repositories with immutable tags and scan on push, and defaults to
+  `AWS_REGION`.
+- Fargate template: 0.5 vCPU and 1 GB per task (was 1 vCPU and 2 GB); the unused `FARGATE_SPOT` provider is no
+  longer associated.
+- CI checks that `src/requirements.txt` is what `src/requirements.in` resolves to.
 - With extended thinking (Claude 3.7 Sonnet to Opus 4.6), `temperature` is dropped and a forced tool choice
   falls back to `auto`; Bedrock rejected both combinations. Claude 3.5 and earlier ignore `reasoning_effort`
   instead of failing.
@@ -93,6 +118,9 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
 - Tool result text is passed through unchanged instead of being re-indented.
 
 ### Removed
+- `API_KEY_PARAM_NAME` (API key in SSM Parameter Store); use `API_KEY_SECRET_ARN`.
+- `docs/Usage_CN.md`, which documented removed fields and retired models.
+- `api/models/base.py`, abstract classes with a single implementation.
 - `mangum`, unused with the Lambda Web Adapter.
 - The unused `reasoning_content` response field.
 

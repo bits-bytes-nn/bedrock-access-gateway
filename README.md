@@ -158,6 +158,13 @@ After creation, you'll see your secret in the Secrets Manager console. Make note
    - **AllowedOrigins**: (Optional) Comma-separated browser origins allowed by CORS (default `*`, any; empty
      allows none). Restrict it to your web app's origins, or leave it empty if no browser calls the API;
      server-side clients do not use CORS
+   - **AlarmEmail** (Lambda template only): (Optional) Email for the alarms (default empty, no alarms; the address
+     must confirm the SNS subscription): no call for **IdleHours** (default 24), more than
+     **SpikeInvocationsPerHour** calls in an hour (default 600), at least **ServerErrorsPerHour** 5XX responses in
+     an hour (default 5), and any Lambda throttling
+   - **CostTagKey**, **CostTagValue** (Lambda template only): (Optional) Tag on the function role. Bedrock bills
+     each call to the calling principal, so once activated as a cost allocation tag it separates the gateway's
+     Bedrock cost in Cost Explorer
    - **CertificateArn** (Fargate template only): ACM certificate for an HTTPS listener, with HTTP redirected to
      HTTPS. Without it the ALB serves plain HTTP and the API key travels unencrypted; see the
      [Security Guide](./docs/Security.md#1-https-on-the-alb)
@@ -435,7 +442,10 @@ print(response.content)
 
 ### About Privacy
 
-This application does not collect any of your data. Furthermore, it does not log any requests or responses by default.
+This application does not collect any of your data, and it does not log request or response content (unless
+`DEBUG` is on). With `EnableAccessLogs`, API Gateway logs each request's source IP, method, path, status and
+latency, without headers or bodies; with `EnableTokenMetrics`, the function logs each call's model id and token
+counts.
 
 ### Why choose API Gateway vs ALB?
 
@@ -512,6 +522,11 @@ AWS_REGION=<region> IMAGE_URI=<account>.dkr.ecr.<region>.amazonaws.com/bedrock-p
   scripts/deploy-lambda.sh --preview
 ```
 
+After the deploy the script calls `GET <APIBaseUrl>/models` without a key and expects the application's 401 in
+the OpenAI error format, which shows API Gateway routes to the new image and that it read its settings and API
+key secret. Any other answer (API Gateway's own 403 for an unrouted path included) fails the script and prints
+the `IMAGE_URI=...` command that rolls back to the image the stack ran before; that keeps the deployed template.
+
 Rebuilding an old commit does not reproduce its image exactly, because the build applies the latest OS patches.
 
 Parameters added to the template since the stack was created take their template defaults on the first run.
@@ -521,7 +536,23 @@ stack update replaces the function's whole environment.
 
 For the Fargate stack, push a new image with `scripts/push-to-ecr.sh` (its default tag is unique), then update the stack
 with the new `ContainerImageUri`. A deployment whose tasks fail to start is rolled back automatically. The
-Fargate stack has no request throttling; restrict who can reach the ALB if the key could leak.
+Fargate stack has no request throttling or alarms; restrict who can reach the ALB (its security group) if the
+key could leak.
+
+### Account guardrails
+
+[`deployment/AccountGuardrails.template`](deployment/AccountGuardrails.template) is a separate, optional stack
+for the account the gateway runs in: a monthly cost budget (`MonthlyBudgetUsd`) that emails `AlertEmail` at 80%
+and 100% of actual spend and when the forecast exceeds it, an IAM Access Analyzer for unintended external
+access, and the account's API Gateway CloudWatch Logs role that `EnableAccessLogs` needs
+(`CreateApiGatewayLogsRole`, default `true`; set `false` if another stack already owns `AWS::ApiGateway::Account`
+in the Region). Deploy it once per account and Region:
+
+```bash
+aws cloudformation deploy --region <region> --stack-name AccountGuardrails \
+  --template-file deployment/AccountGuardrails.template --capabilities CAPABILITY_IAM \
+  --parameter-overrides AlertEmail=<email> MonthlyBudgetUsd=<amount>
+```
 
 ## Configuration
 
@@ -529,15 +560,14 @@ The application reads these environment variables. The Lambda template sets them
 
 | Variable | Default | Description |
 |---|---|---|
-| `API_KEY_SECRET_ARN` | | Secrets Manager secret holding `{"api_key": "..."}`. One of the three API key settings is required. |
-| `API_KEY_PARAM_NAME` | | SSM parameter holding the API key (legacy) |
+| `API_KEY_SECRET_ARN` | | Secrets Manager secret holding `{"api_key": "..."}`. `API_KEY_SECRET_ARN` or `API_KEY` is required. |
 | `API_KEY` | | The API key itself, for local runs |
 | `AWS_REGION` | `us-west-2` | Region used for Bedrock calls |
 | `API_ROUTE_PREFIX` | `/api/v1` | Path prefix of the API routes |
 | `DEFAULT_MODEL` | `global.anthropic.claude-opus-5-5` | Model used for OpenAI model names (`gpt-*`) |
 | `DEFAULT_EMBEDDING_MODEL` | `amazon.titan-embed-text-v2:0` | Model used for OpenAI embedding model names (`text-embedding-*`) |
-| `ENABLE_CROSS_REGION_INFERENCE` | `true` | List system-defined inference profiles as models |
-| `ENABLE_APPLICATION_INFERENCE_PROFILES` | `true` | List application inference profiles as models |
+| `ENABLE_CROSS_REGION_INFERENCE` | `true` | List system-defined inference profiles as models; `false` also rejects them in requests |
+| `ENABLE_APPLICATION_INFERENCE_PROFILES` | `true` | List application inference profiles as models; `false` also rejects them in requests |
 | `ENABLE_PROMPT_CACHING` | `false` | Add cache points for models that support prompt caching |
 | `PROMPT_CACHE_TTL` | `5m` | Cache point TTL, `5m` or `1h` (Claude 4.5 and later) |
 | `ENABLE_IMAGE_URL_FETCH` | `true` | Allow remote http(s) image URLs |
