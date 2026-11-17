@@ -246,6 +246,8 @@ class BedrockModel:
         # Per-stream state; a new BedrockModel is created for every request.
         self.think_emitted = False
         self.tool_call_indexes: dict[int, int] = {}
+        # Tool-call blocks whose arguments have had text; a call without any gets "{}" at its stop.
+        self.tool_args_seen: set[int] = set()
         self.reasoning_tokens = 0
         # Reasoning is returned as <think> text unless that would break a JSON response.
         self.reasoning_in_content = True
@@ -875,6 +877,8 @@ class BedrockModel:
             elif "toolUse" in delta:
                 block_index = chunk["contentBlockDelta"]["contentBlockIndex"]
                 index = self.tool_call_indexes.setdefault(block_index, len(self.tool_call_indexes))
+                if delta["toolUse"]["input"]:
+                    self.tool_args_seen.add(block_index)
                 message = ChatResponseMessage(
                     tool_calls=[
                         ToolCall(
@@ -882,6 +886,21 @@ class BedrockModel:
                             function=ResponseFunction(
                                 arguments=delta["toolUse"]["input"],
                             ),
+                        )
+                    ]
+                )
+
+        if "contentBlockStop" in chunk:
+            # A tool called without arguments streams only empty input ("" deltas); OpenAI
+            # arguments are a JSON text, so the call ends with "{}" (clients reject an empty one).
+            block_index = chunk["contentBlockStop"]["contentBlockIndex"]
+            if block_index in self.tool_call_indexes and block_index not in self.tool_args_seen:
+                self.tool_args_seen.add(block_index)
+                message = ChatResponseMessage(
+                    tool_calls=[
+                        ToolCall(
+                            index=self.tool_call_indexes[block_index],
+                            function=ResponseFunction(arguments="{}"),
                         )
                     ]
                 )

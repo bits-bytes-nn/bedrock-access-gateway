@@ -272,6 +272,30 @@ def test_stream_tool_call_indexes_count_tool_calls_only(client, runtime):
     assert indexes == [0, 0, 1, 1]
 
 
+def test_stream_tool_call_without_arguments_ends_with_an_empty_object(client, runtime):
+    # Bedrock streams a call to a tool without parameters as empty input only.
+    chunks = stream_chunks(
+        client,
+        runtime,
+        [
+            {"messageStart": {"role": "assistant"}},
+            {"contentBlockStart": {"contentBlockIndex": 0, "start": {"toolUse": {"toolUseId": "a", "name": "ctx"}}}},
+            {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"toolUse": {"input": ""}}}},
+            {"contentBlockStop": {"contentBlockIndex": 0}},
+            {"contentBlockStart": {"contentBlockIndex": 1, "start": {"toolUse": {"toolUseId": "b", "name": "f"}}}},
+            {"contentBlockDelta": {"contentBlockIndex": 1, "delta": {"toolUse": {"input": '{"x": 1}'}}}},
+            {"contentBlockStop": {"contentBlockIndex": 1}},
+            {"messageStop": {"stopReason": "tool_use"}},
+        ],
+    )
+    args: dict[int, str] = {}
+    for c in chunks:
+        for call in c["choices"][0]["delta"].get("tool_calls") or []:
+            args[call["index"]] = args.get(call["index"], "") + (call["function"].get("arguments") or "")
+    assert args == {0: "{}", 1: '{"x": 1}'}
+    assert chunks[-1]["choices"][0]["finish_reason"] == "tool_calls"
+
+
 def test_stream_keeps_finish_reason_when_reasoning_is_open(client, runtime):
     chunks = stream_chunks(
         client,
