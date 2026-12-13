@@ -241,7 +241,8 @@ Resources:
           # Application settings
           DEBUG: "false"
           API_KEY_SECRET_ARN: !Ref ApiKeySecretArn
-          BILLING_TAG: !If [HasCostTag, !Sub "${CostTagKey}=${CostTagValue}", ""]
+          # Cost Explorer names a tag on the calling IAM role "iamPrincipal/<key>" (IAM principal cost allocation).
+          BILLING_TAG: !If [HasCostTag, !Sub "iamPrincipal/${CostTagKey}=${CostTagValue}", ""]
           DEFAULT_MODEL: !Ref DefaultModelId
           DEFAULT_EMBEDDING_MODEL: !Ref DefaultEmbeddingModelId
           ENABLE_CROSS_REGION_INFERENCE: "true"

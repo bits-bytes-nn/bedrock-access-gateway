@@ -364,7 +364,7 @@ Amazon Bedrock charges in the gateway's Region from Cost Explorer (`amount_usd`;
 days), so a client that keeps its own usage ledger can check it against the bill without AWS credentials. The filter
 is fixed by the gateway: its Region, the services in `BILLING_SERVICES` (default `Amazon Bedrock Service,Amazon
 Bedrock`), and with `tagged=true` the cost allocation tag on its own role (`BILLING_TAG`, set by the Lambda template
-from `CostTagKey`/`CostTagValue`; activate the tag in Billing first). The role gets `ce:GetCostAndUsage` (Cost
+as `iamPrincipal/<CostTagKey>=<CostTagValue>`, the IAM principal tag's name in Cost Explorer; activate it in Billing first). The role gets `ce:GetCostAndUsage` (Cost
 Explorer has no resource-level permissions). Cost Explorer charges $0.01 per request.
 
 ### Token metrics and alarm
