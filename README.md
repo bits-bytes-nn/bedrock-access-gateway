@@ -357,6 +357,16 @@ curl $OPENAI_BASE_URL/chat/completions \
 
 For more information, see the [Amazon Bedrock Prompt Caching Guide](https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html).
 
+### Bedrock bill (`GET /api/v1/billing/bedrock`)
+
+`GET /api/v1/billing/bedrock?start=YYYY-MM-DD&end=YYYY-MM-DD[&tagged=true]` (API key required) returns the period's
+Amazon Bedrock charges in the gateway's Region from Cost Explorer (`amount_usd`; `end` is exclusive, at most 93
+days), so a client that keeps its own usage ledger can check it against the bill without AWS credentials. The filter
+is fixed by the gateway: its Region, the services in `BILLING_SERVICES` (default `Amazon Bedrock Service,Amazon
+Bedrock`), and with `tagged=true` the cost allocation tag on its own role (`BILLING_TAG`, set by the Lambda template
+from `CostTagKey`/`CostTagValue`; activate the tag in Billing first). The role gets `ce:GetCostAndUsage` (Cost
+Explorer has no resource-level permissions). Cost Explorer charges $0.01 per request.
+
 ### Token metrics and alarm
 
 Bedrock's own `AWS/Bedrock` token metrics are per model for the whole account and Region, so they also count

@@ -61,7 +61,13 @@ def embed(client, **body):
 
 
 @pytest.mark.parametrize(
-    "method,path", [("get", "/api/v1/models"), ("post", "/api/v1/chat/completions"), ("post", "/api/v1/embeddings")]
+    "method,path",
+    [
+        ("get", "/api/v1/models"),
+        ("post", "/api/v1/chat/completions"),
+        ("post", "/api/v1/embeddings"),
+        ("get", "/api/v1/billing/bedrock?start=2026-11-01&end=2026-12-01"),
+    ],
 )
 @pytest.mark.parametrize("headers,status", [({"Authorization": "Bearer wrong"}, 401), ({}, (401, 403))])
 def test_every_api_route_requires_the_key(client, method, path, headers, status):
@@ -1190,3 +1196,53 @@ def test_invalid_namespace_fails_fast(monkeypatch, value):
     monkeypatch.setenv("SOME_NAMESPACE", value)
     with pytest.raises(RuntimeError):
         setting._env_namespace("SOME_NAMESPACE", "Default")
+
+
+# --- billing -------------------------------------------------------------------------
+
+
+def test_the_bill_uses_the_fixed_filter_and_sums_the_months(client, monkeypatch):
+    from api.routers import billing
+
+    calls = []
+
+    def fake(**kwargs):
+        calls.append(kwargs)
+        return {
+            "ResultsByTime": [
+                {"Total": {"UnblendedCost": {"Amount": "12.5"}}},
+                {"Total": {"UnblendedCost": {"Amount": "0.25"}}},
+            ]
+        }
+
+    monkeypatch.setattr(billing.cost_explorer, "get_cost_and_usage", fake)
+    monkeypatch.setattr(billing, "TAG", "iamPrincipal/app=openclaw")
+    response = client.get("/api/v1/billing/bedrock?start=2026-11-01&end=2026-12-01&tagged=true", headers=AUTH)
+    assert response.status_code == 200
+    assert response.json()["amount_usd"] == 12.75
+    terms = calls[0]["Filter"]["And"]
+    assert terms[0] == {"Dimensions": {"Key": "REGION", "Values": ["us-west-2"]}}
+    assert terms[2] == {"Tags": {"Key": "iamPrincipal/app", "Values": ["openclaw"]}}
+    assert calls[0]["TimePeriod"] == {"Start": "2026-11-01", "End": "2026-12-01"}
+
+
+def test_the_bill_refuses_a_bad_period_and_reports_cost_explorer_failures(client, monkeypatch):
+    from botocore.exceptions import ClientError
+
+    from api.routers import billing
+
+    assert client.get("/api/v1/billing/bedrock?start=2026-12-01&end=2026-11-01", headers=AUTH).status_code == 400
+    assert client.get("/api/v1/billing/bedrock?start=2026-01-01&end=2026-12-01", headers=AUTH).status_code == 400
+    monkeypatch.setattr(billing, "TAG", "")
+    assert (
+        client.get("/api/v1/billing/bedrock?start=2026-11-01&end=2026-12-01&tagged=true", headers=AUTH).status_code
+        == 400
+    )
+
+    def denied(**kwargs):
+        raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "GetCostAndUsage")
+
+    monkeypatch.setattr(billing.cost_explorer, "get_cost_and_usage", denied)
+    response = client.get("/api/v1/billing/bedrock?start=2026-11-01&end=2026-12-01", headers=AUTH)
+    assert response.status_code == 502
+    assert "ClientError" in response.json()["error"]["message"]

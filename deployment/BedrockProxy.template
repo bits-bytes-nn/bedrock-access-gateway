@@ -198,6 +198,12 @@ Resources:
               - secretsmanager:GetSecretValue
             Effect: Allow
             Resource: !Ref ApiKeySecretArn
+          # GET /billing/bedrock: the month's Bedrock charges for a client's usage ledger. Cost
+          # Explorer has no resource-level permissions; the filter is fixed in the code.
+          - Action:
+              - ce:GetCostAndUsage
+            Effect: Allow
+            Resource: "*"
           # Only the function's own log group (AWSLambdaBasicExecutionRole would allow every group
           # and let Lambda recreate the default /aws/lambda/<function name> group).
           - Action:
@@ -235,6 +241,7 @@ Resources:
           # Application settings
           DEBUG: "false"
           API_KEY_SECRET_ARN: !Ref ApiKeySecretArn
+          BILLING_TAG: !If [HasCostTag, !Sub "${CostTagKey}=${CostTagValue}", ""]
           DEFAULT_MODEL: !Ref DefaultModelId
           DEFAULT_EMBEDDING_MODEL: !Ref DefaultEmbeddingModelId
           ENABLE_CROSS_REGION_INFERENCE: "true"

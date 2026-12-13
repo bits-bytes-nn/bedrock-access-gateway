@@ -4,6 +4,11 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
 
 ## Unreleased
 
+### Added
+- `GET /api/v1/billing/bedrock`: the period's Bedrock charges in the gateway's Region from Cost Explorer (fixed
+  filter, optional own-role cost tag), for a client's usage ledger without AWS credentials; the Lambda role gets
+  `ce:GetCostAndUsage` and `BILLING_TAG`.
+
 ### Security
 - Lambda template: API Gateway routes only `/v1/*` to the function; other paths (scanners on the stage root,
   FastAPI's `/docs`) get API Gateway's 403 without invoking it. The role writes only to the function's log group
