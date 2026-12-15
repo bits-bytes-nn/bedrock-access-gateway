@@ -5,7 +5,7 @@ import json
 import time
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectionClosedError, EndpointConnectionError, ReadTimeoutError
 from fastapi.testclient import TestClient
 
 from api import metrics, setting
@@ -663,6 +663,21 @@ def test_a_model_name_resolves_up_front_when_a_profile_type_is_disabled(client, 
     assert runtime.converse.call_count == 1
 
 
+@pytest.mark.parametrize(
+    "flag,kept",
+    [("ENABLE_CROSS_REGION_INFERENCE", "APPLICATION"), ("ENABLE_APPLICATION_INFERENCE_PROFILES", "SYSTEM_DEFINED")],
+)
+def test_a_disabled_profile_type_is_not_listed(monkeypatch, flag, kept):
+    fake = catalog.bedrock_client.__class__()
+    asked = []
+    fake.get_paginator.return_value.paginate.side_effect = lambda typeEquals, **_: asked.append(typeEquals) or []
+    fake.list_foundation_models.return_value = {"modelSummaries": []}
+    monkeypatch.setattr(catalog, "bedrock_client", fake)
+    monkeypatch.setattr(catalog, flag, False)
+    catalog.list_bedrock_models()
+    assert asked == [kept]
+
+
 def test_openai_embedding_model_names_are_rejected(client, runtime):
     # No Bedrock model is the same as text-embedding-3-small; another one would change the vectors.
     response = embed(client, model="text-embedding-3-small", input="a")
@@ -991,6 +1006,68 @@ def test_bedrock_error_codes_map_to_statuses(client, runtime, code, status, expo
     response = chat(client)
     assert response.status_code == status
     assert ("detail-from-bedrock" in response.text) is exposed
+
+
+@pytest.mark.parametrize(
+    "error,status",
+    [
+        (lambda: ReadTimeoutError(endpoint_url="https://bedrock-runtime"), 504),
+        (lambda: EndpointConnectionError(endpoint_url="https://bedrock-runtime"), 503),
+        (lambda: ConnectionClosedError(endpoint_url="https://bedrock-runtime"), 503),
+    ],
+)
+def test_connection_failures_are_gateway_errors_not_500(client, runtime, error, status):
+    runtime.converse.side_effect = error()
+    assert chat(client).status_code == status
+
+
+def test_a_read_timeout_inside_a_stream_is_a_504_error_event(client, runtime):
+    import urllib3.exceptions
+
+    def events():
+        yield {"messageStart": {"role": "assistant"}}
+        # botocore's event stream passes urllib3's exception through unwrapped.
+        raise urllib3.exceptions.ReadTimeoutError(None, "/", "read timed out")
+
+    runtime.converse_stream.return_value = {"stream": events()}
+    body = chat(client, stream=True).text
+    assert '"type":"api_error"' in body.replace(" ", "") and "did not answer in time" in body
+
+
+def test_a_reset_connection_inside_a_stream_is_a_503_error_event(client, runtime):
+    import urllib3.exceptions
+
+    def events():
+        yield {"messageStart": {"role": "assistant"}}
+        raise urllib3.exceptions.ProtocolError("Connection reset by peer")
+
+    runtime.converse_stream.return_value = {"stream": events()}
+    assert "unreachable" in chat(client, stream=True).text
+
+
+def test_tool_choice_none_with_tool_history_warns(client, runtime, caplog):
+    runtime.converse.return_value = converse_result([{"text": "ok"}])
+    messages = [
+        {"role": "user", "content": "time?"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "get_time", "arguments": "{}"}}],
+        },
+        {"role": "tool", "tool_call_id": "t1", "content": "noon"},
+    ]
+    tools = [{"type": "function", "function": {"name": "get_time"}}]
+    assert chat(client, messages=messages, tools=tools, tool_choice="none").status_code == 200
+    assert "tool_choice none" in caplog.text
+
+
+def test_prompt_tokens_are_summed_from_their_parts_not_the_total(client, runtime):
+    result = converse_result([{"text": "ok"}])
+    # A total that disagrees with its parts must not change the reported prompt tokens.
+    result["usage"] = {"inputTokens": 3, "outputTokens": 2, "totalTokens": 999, "cacheReadInputTokens": 10}
+    runtime.converse.return_value = result
+    usage = chat(client).json()["usage"]
+    assert (usage["prompt_tokens"], usage["total_tokens"]) == (13, 15)
 
 
 def test_unexpected_errors_are_a_generic_500(client, runtime):

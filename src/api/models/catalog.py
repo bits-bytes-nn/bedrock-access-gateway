@@ -135,7 +135,8 @@ def modalities(model_id: str) -> list[str]:
     """The input modalities of a model; empty when it is not listed."""
     if not is_listed(model_id):
         return []
-    return bedrock_model_list[model_id]["modalities"]
+    # .get: a concurrent refresh may have swapped in a list without it.
+    return bedrock_model_list.get(model_id, {}).get("modalities", [])
 
 
 def foundation_model(model_id: str) -> str:

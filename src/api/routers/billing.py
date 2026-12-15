@@ -63,6 +63,8 @@ def query(start: date, end: date, tagged: bool) -> dict:
     terms = [
         {"Dimensions": {"Key": "REGION", "Values": [AWS_REGION]}},
         {"Dimensions": {"Key": "SERVICE", "Values": BILLING_SERVICES}},
+        # Usage only: credits and refunds would make the bill disagree with a token ledger.
+        {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Usage"]}},
     ]
     if tagged:
         key, value = BILLING_TAG
@@ -101,7 +103,7 @@ def fetch(start: date, end: date, tagged: bool) -> "Bill":
         amount_usd=amount,
     )
     now = _now()
-    for stale in [k for k, (stored, _) in _cache.items() if now - stored >= CACHE_SECONDS]:
+    for stale in [k for k, (stored, _) in list(_cache.items()) if now - stored >= CACHE_SECONDS]:
         _cache.pop(stale, None)
     _cache[key] = (now, bill)
     return bill

@@ -12,8 +12,16 @@ from typing import Literal
 
 import boto3
 import tiktoken
+import urllib3.exceptions
 from botocore.config import Config
-from botocore.exceptions import ClientError, ParamValidationError
+from botocore.exceptions import (
+    ClientError,
+    ConnectionClosedError,
+    ConnectTimeoutError,
+    EndpointConnectionError,
+    ParamValidationError,
+    ReadTimeoutError,
+)
 from fastapi import HTTPException
 from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 
@@ -102,6 +110,15 @@ def bedrock_error_to_http(error: Exception, model_id: str) -> HTTPException:
         log("Bedrock %s for model %s: %s", code or "error", model_id, error)
         detail = str(error) if expose else f"Amazon Bedrock request failed ({code or 'UnknownError'})"
         return HTTPException(status_code=status, detail=detail)
+    # Inside a stream, botocore passes urllib3's own exceptions through unwrapped.
+    if isinstance(error, (ReadTimeoutError, urllib3.exceptions.ReadTimeoutError)):
+        logger.warning("Bedrock timed out for model %s: %s", model_id, error)
+        return HTTPException(status_code=504, detail="Amazon Bedrock did not answer in time")
+    if isinstance(
+        error, (EndpointConnectionError, ConnectionClosedError, ConnectTimeoutError, urllib3.exceptions.ProtocolError)
+    ):
+        logger.warning("Could not reach Bedrock for model %s: %s", model_id, error)
+        return HTTPException(status_code=503, detail="Amazon Bedrock is unreachable, try again")
     logger.error("Bedrock invocation failed for model %s", model_id, exc_info=error)
     return HTTPException(status_code=500, detail="Internal error while calling Amazon Bedrock")
 
@@ -284,14 +301,14 @@ class BedrockModel:
     @staticmethod
     def _usage(usage: dict, reasoning_tokens: int = 0) -> Usage:
         """Map Converse token usage to OpenAI usage."""
-        # totalTokens also counts cache reads and writes, which OpenAI reports as prompt tokens.
-        prompt_tokens = usage["totalTokens"] - usage["outputTokens"]
+        # OpenAI counts cache reads and writes as prompt tokens; Converse reports them apart.
         cache_read_tokens = usage.get("cacheReadInputTokens", 0)
         cache_write_tokens = usage.get("cacheWriteInputTokens", 0)
+        prompt_tokens = usage["inputTokens"] + cache_read_tokens + cache_write_tokens
         return Usage(
             prompt_tokens=prompt_tokens,
             completion_tokens=usage["outputTokens"],
-            total_tokens=usage["totalTokens"],
+            total_tokens=prompt_tokens + usage["outputTokens"],
             prompt_tokens_details=(
                 PromptTokensDetails(
                     cached_tokens=cache_read_tokens, cache_write_tokens=cache_write_tokens, audio_tokens=0
@@ -603,6 +620,10 @@ class BedrockModel:
         # Converse has no "none" tool choice. Leaving tools out is the closest match, but
         # Bedrock requires the tool config whenever the history contains tool blocks.
         skip_tools = chat_request.tool_choice == "none" and not self._has_tool_blocks(messages)
+        if chat_request.tool_choice == "none" and chat_request.tools and not skip_tools:
+            logger.warning(
+                "tool_choice none cannot be sent with tool history, so %s may still call a tool", chat_request.model
+            )
         if chat_request.tools and not skip_tools:
             tool_config = {"tools": []}
             marked = self._client_cache_marks(chat_request)

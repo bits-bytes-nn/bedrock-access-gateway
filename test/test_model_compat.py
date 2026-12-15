@@ -20,7 +20,6 @@ OLDER_CLAUDE = [
     "global.anthropic.claude-haiku-4-5-20251001-v1:0",
     "global.anthropic.claude-opus-4-5-20251101-v1:0",
 ]
-USAGE = Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2)
 PREFILL = [
     {"role": "user", "content": "Count to 5"},
     {"role": "assistant", "content": "1, 2,"},
@@ -96,7 +95,11 @@ def test_prefill_kept_for_models_that_support_it(gateway, model_id):
 def test_redacted_reasoning_does_not_break_response(gateway):
     content = [{"reasoningContent": {"redactedContent": b"\x00\x01"}}, {"text": "ok"}]
     response = gateway._create_response(
-        model="global.openai.gpt-6.1-sol", message_id="id", content=content, finish_reason="end_turn", usage=USAGE
+        model="global.openai.gpt-6.1-sol",
+        message_id="id",
+        content=content,
+        finish_reason="end_turn",
+        usage=Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
     )
     assert response.choices[0].message.content == "ok"
     assert response.usage.completion_tokens_details is None
@@ -105,7 +108,11 @@ def test_redacted_reasoning_does_not_break_response(gateway):
 def test_reasoning_text_still_wrapped_in_think_tags(gateway):
     content = [{"reasoningContent": {"reasoningText": {"text": "plan"}}}, {"text": "ok"}]
     response = gateway._create_response(
-        model="global.moonshotai.kimi-k3", message_id="id", content=content, finish_reason="end_turn", usage=USAGE
+        model="global.moonshotai.kimi-k3",
+        message_id="id",
+        content=content,
+        finish_reason="end_turn",
+        usage=Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
     )
     assert response.choices[0].message.content == "<think>plan</think>ok"
 

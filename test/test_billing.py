@@ -66,6 +66,7 @@ def test_the_bill_uses_the_fixed_filter_and_sums_the_months(client, ce):
                 "And": [
                     {"Dimensions": {"Key": "REGION", "Values": ["us-west-2"]}},
                     {"Dimensions": {"Key": "SERVICE", "Values": ["Amazon Bedrock Service", "Amazon Bedrock"]}},
+                    {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Usage"]}},
                 ]
             },
         }
@@ -76,7 +77,7 @@ def test_tagged_adds_the_role_tag(client, ce, monkeypatch):
     monkeypatch.setattr(billing, "BILLING_TAG", ("iamPrincipal/app", "openclaw"))
     response = bill(client, NOVEMBER + "&tagged=true")
     assert response.json()["tag"] == "iamPrincipal/app=openclaw"
-    assert ce.calls[0]["Filter"]["And"][2] == {"Tags": {"Key": "iamPrincipal/app", "Values": ["openclaw"]}}
+    assert ce.calls[0]["Filter"]["And"][3] == {"Tags": {"Key": "iamPrincipal/app", "Values": ["openclaw"]}}
 
 
 def test_tagged_without_a_tag_is_refused(client, ce, monkeypatch):
@@ -104,9 +105,13 @@ def test_answers_are_kept_for_an_hour(client, ce, monkeypatch):
     bill(client)
     bill(client)
     assert len(ce.calls) == 1
+    # tagged is part of the key.
+    monkeypatch.setattr(billing, "BILLING_TAG", ("app", "openclaw"))
+    bill(client, NOVEMBER + "&tagged=true")
+    assert len(ce.calls) == 2
     now[0] += billing.CACHE_SECONDS
     bill(client)
-    assert len(ce.calls) == 2
+    assert len(ce.calls) == 3
 
 
 @pytest.mark.parametrize(
@@ -114,6 +119,7 @@ def test_answers_are_kept_for_an_hour(client, ce, monkeypatch):
     [
         (ClientError({"Error": {"Code": "AccessDeniedException"}}, "GetCostAndUsage"), 502, "AccessDeniedException"),
         (ClientError({"Error": {"Code": "LimitExceededException"}}, "GetCostAndUsage"), 429, "LimitExceeded"),
+        (ClientError({"Error": {"Code": "ValidationException"}}, "GetCostAndUsage"), 502, "ValidationException"),
         (EndpointConnectionError(endpoint_url="https://ce.us-east-1.amazonaws.com"), 502, "EndpointConnectionError"),
         ({"ResultsByTime": [{"Total": {}}]}, 502, "KeyError"),
     ],
@@ -124,3 +130,16 @@ def test_cost_explorer_failures_name_the_cause_and_are_not_cached(client, ce, er
     assert response.status_code == status
     assert message in response.json()["error"]["message"]
     assert billing._cache == {}
+
+
+def test_the_client_is_cost_explorer_in_us_east_1(monkeypatch):
+    import boto3
+
+    created = []
+    monkeypatch.setattr(boto3, "client", lambda *args, **kwargs: created.append((args, kwargs)) or object())
+    billing.cost_explorer.cache_clear()
+    try:
+        billing.cost_explorer()
+    finally:
+        billing.cost_explorer.cache_clear()
+    assert created[0][0] == ("ce",) and created[0][1]["region_name"] == "us-east-1"

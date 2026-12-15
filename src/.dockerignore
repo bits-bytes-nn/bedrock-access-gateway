@@ -1,6 +1,4 @@
-**/__pycache__
-**/*.pyc
-**/.pytest_cache
-**/.env*
-**/.DS_Store
-requirements.in
+# Allowlist: the images copy only the lock and the application's Python files.
+*
+!requirements.txt
+!api/**/*.py

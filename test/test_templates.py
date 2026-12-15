@@ -59,3 +59,19 @@ def test_the_lambda_routes_match_the_route_prefix():
     assert list(paths) == [f"{prefix}/{{proxy+}}"]
     base_url = template("BedrockProxy.template")["Outputs"]["APIBaseUrl"]["Value"]
     assert base_url.endswith(f"/api{prefix}")
+
+
+def test_the_deployment_is_renamed_when_the_routes_change():
+    # CloudFormation does not redeploy an unchanged Deployment, so an edited Body would not be
+    # published. The Deployment's logical id ends in the Body hash, so a new Body needs a new name.
+    # Only the Body is hashed: other RestApi properties that need a redeploy still need a manual rename.
+    import hashlib
+    import json
+
+    resources = template("BedrockProxy.template")["Resources"]
+    body = resources["RestApi"]["Properties"]["Body"]
+    digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:12]
+    deployments = [name for name, r in resources.items() if r["Type"] == "AWS::ApiGateway::Deployment"]
+    assert deployments == [f"ApiDeployment{digest}"], (
+        f"RestApi Body changed: rename the Deployment to ApiDeployment{digest}"
+    )

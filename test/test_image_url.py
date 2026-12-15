@@ -90,7 +90,8 @@ def forbid_request(monkeypatch):
         "http://[::ffff:169.254.169.254]/latest/meta-data/",
     ],
 )
-def test_rejects_non_routable_addresses(url):
+def test_rejects_non_routable_addresses(url, forbid_request):
+    # forbid_request: a failed connection would also be a 400, so the check must stop it before any request.
     with pytest.raises(HTTPException) as exc_info:
         parse_image_url(url)
     assert exc_info.value.status_code == 400
@@ -121,7 +122,7 @@ def test_blocked_url_is_rejected_before_any_request(forbid_request):
         parse_image_url("http://169.254.169.254/latest/meta-data/iam/security-credentials/")
 
 
-def test_error_for_blocked_address_does_not_reveal_the_target():
+def test_error_for_blocked_address_does_not_reveal_the_target(forbid_request):
     with pytest.raises(HTTPException) as exc_info:
         parse_image_url("http://169.254.170.2/v2/credentials/abc")
     assert "169.254" not in exc_info.value.detail
