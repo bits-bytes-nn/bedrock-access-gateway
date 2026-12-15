@@ -340,7 +340,7 @@ curl $OPENAI_BASE_URL/chat/completions \
 {
     "id": "chatcmpl-1a2b3c4d",
     "created": 1712543689,
-    "model": "global.anthropic.claude-sonnet-5-5",
+    "model": "global.anthropic.claude-opus-5-5",
     "system_fingerprint": "fp",
     "choices": [
         {
@@ -436,8 +436,11 @@ Other per-model adjustments the gateway makes (see [`model_rules.py`](../src/api
 - Claude 4.5 and 4.6 accept `temperature` or `top_p` but not both; `top_p` is dropped when both are set.
 - Claude 4.6 and later do not accept a conversation that ends with an assistant message (prefill). The gateway
   appends a user message asking the model to continue.
-- Claude Opus 5.5 and Sonnet 5.5 reject forced tool choice, so `tool_choice: "required"` or a named function
-  falls back to `auto` for them.
+- Claude Fable and Mythos, and Claude Opus and Sonnet 5.5 and later, reject forced tool choice, so
+  `tool_choice: "required"` or a named function falls back to `auto` for them (with a warning in the logs). The
+  same happens for every Claude model while it thinks.
+- `tool_choice: "none"` leaves the tools out, unless the conversation already holds tool calls: Bedrock then
+  needs the tool definitions, and the model may still call a tool.
 
 The reasoning text is returned inside the message content, wrapped in `<think>` and `</think>`, followed by
 the answer. In streaming responses the tags arrive as part of the content deltas. Models that return

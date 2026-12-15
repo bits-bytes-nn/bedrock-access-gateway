@@ -28,6 +28,10 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
   repository with immutable tags rejects on the second push.
 
 ### Added
+- Lambda template: a `StreamErrors` metric (log filter on `Stream error:`) and alarm at `ServerErrorsPerHour`,
+  for error events after a stream started (throttling included), which reach the client inside an HTTP 200 and so escape the 5XX alarm.
+- The Lambda template's API Gateway Deployment is named after a hash of the routes (`ApiDeployment<hash>`), and
+  `test/test_templates.py` fails when the routes change without a new name, which would leave them unpublished.
 - `GET /api/v1/billing/bedrock`: the period's Bedrock charges in the gateway's Region from Cost Explorer (fixed
   filter, optional own-role cost tag in `BILLING_TAG`), for a client's usage ledger without AWS credentials. Both
   templates grant `ce:GetCostAndUsage`. Answers are kept for an hour per instance (USD 0.01 per Cost Explorer
@@ -53,7 +57,7 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
   rules, the Fargate image build and a `/health` smoke test of both images; actions pinned by commit. Weekly
   Dependabot updates for pip, Docker and GitHub Actions.
 - Lambda template: optional email alarms (`AlarmEmail`) for no calls in `IdleHours`, more than
-  `SpikeInvocationsPerHour` calls in an hour and more than `ServerErrorsPerHour` 5XX responses, with recovery
+  `SpikeInvocationsPerHour` calls in an hour and at least `ServerErrorsPerHour` 5XX responses, with recovery
   notices; optional cost tag on the Lambda role (`CostTagKey`/`CostTagValue`) so Bedrock's IAM principal cost
   attribution separates the gateway's cost once the tag is activated.
 - Client `cache_control` markers (on text parts, tool message parts and tools) place the cache points, instead of
@@ -64,8 +68,7 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
 - `response_format` `json_schema` is sent to Bedrock as structured outputs (`outputConfig.textFormat`);
   `json_object` adds a JSON instruction to the system prompt. JSON responses carry no `<think>` block.
 - Fargate template: optional HTTPS listener (`CertificateArn`) with HTTP redirected to HTTPS, container logs in
-  `/ecs/<stack name>-proxy-api`, a deployment circuit breaker, and the `DefaultEmbeddingModelId`,
-  `LogRetentionInDays`, `EnableImageUrlFetch` and `ImageUrlAllowedHosts` parameters.
+  `/ecs/<stack name>-proxy-api`, a deployment circuit breaker, and the `LogRetentionInDays`, `EnableImageUrlFetch` and `ImageUrlAllowedHosts` parameters.
 - API Gateway stage throttling, set by the `ThrottlingRateLimit` (default 10 requests per second) and
   `ThrottlingBurstLimit` (default 20) stack parameters, to bound the spend if the API key leaks.
 - `IMAGE_URI` for `scripts/deploy-lambda.sh` redeploys a pushed image by digest, for rollbacks.
@@ -81,6 +84,10 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
 - `requirements-dev.txt`, pytest configuration and a CI workflow (ruff and pytest).
 
 ### Changed
+- Bedrock read timeouts return 504 and connection failures 503 instead of 500, also inside a stream.
+- `GET /billing/bedrock` counts usage records only (no credits or refunds).
+- Usage reports `prompt_tokens` as input plus cache reads and writes, summed directly rather than from the total.
+- The images copy only the lock and the application's Python files (`src/.dockerignore` is an allowlist).
 - **Breaking:** OpenAI model names are no longer replaced. `gpt-*` used to become `DEFAULT_MODEL` (a Claude model)
   and `text-embedding-*` `DEFAULT_EMBEDDING_MODEL`; GPT names now reach the GPT models on Bedrock (through the
   Bedrock Runtime Converse API) or fail with 400, and OpenAI embedding names return 400. `model` is required.
@@ -99,8 +106,8 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
 - The model list is loaded on first use (`GET /models`, an image, an application inference profile) instead of
   at startup, which took about a second of every cold start. Chat requests pass model ids to Bedrock as given,
   which rejects unknown ids; the gateway checks the list only when `ENABLE_CROSS_REGION_INFERENCE` or
-  `ENABLE_APPLICATION_INFERENCE_PROFILES` is `false`. A failed listing no longer rejects text requests to
-  models other than the default for a minute (images and application profiles still need a listing).
+  `ENABLE_APPLICATION_INFERENCE_PROFILES` is `false`. A failed listing no longer rejects text requests for a
+  minute (images and application profiles still need a listing).
 - OpenAI GPT-5 and later, xAI Grok and Moonshot Kimi no longer receive `temperature` and `top_p`, which they
   reject; for GPT and Grok, `reasoning_effort` becomes `reasoning_config`.
 - Bedrock connect timeout 10 seconds instead of 60; unhandled errors also use the OpenAI error format.
@@ -122,18 +129,15 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
 - `GET /models/{id}` uses the cached model list, refreshing it (at most once a minute) only for unknown ids.
 - CORS no longer allows credentials; the API key is sent in the `Authorization` header.
 - `ApiKeySecretArn` must be the full secret ARN, which the IAM policy needs to match.
-- Fargate template: default model `global.anthropic.claude-opus-5-5` and embedding model
-  `amazon.titan-embed-text-v2:0` (previously the retired Claude 3 Sonnet and a fixed Cohere v3), no
-  `secretsmanager:DescribeSecret`, log permissions scoped to the log group, and partition-aware ARNs.
+- Fargate template: no `secretsmanager:DescribeSecret`, log permissions scoped to the log group, and partition-aware ARNs.
 - Prompt caching is only applied to models that support it (Claude 3.7 Sonnet, Claude 3.5 Haiku and later,
   Nova). Claude 3 Haiku and 3.5 Sonnet previously failed every request while caching was enabled.
 - Claude Opus 4.6 no longer receives `temperature` and `top_p` together.
 - `stream_options.include_usage` defaults to `false`, as in the OpenAI API.
-- `n` greater than 1 returns `400`; `response_format` other than `text` is logged and ignored.
+- `n` greater than 1 returns `400`.
 - Bedrock stop reasons outside the OpenAI set are mapped (`guardrail_intervened` to `content_filter`,
   `model_context_window_exceeded` to `length`, others to `stop`).
-- Default model `global.anthropic.claude-opus-5-5`; the Bedrock read timeout is 550 seconds, below the
-  Lambda and API Gateway limits.
+- The Bedrock read timeout is 550 seconds, below the Lambda and API Gateway limits.
 - The Lambda role no longer has `secretsmanager:DescribeSecret`, and Bedrock ARNs use the stack partition.
 
 ### Fixed

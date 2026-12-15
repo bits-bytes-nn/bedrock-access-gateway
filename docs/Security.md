@@ -89,8 +89,11 @@ ENABLE_IMAGE_URL_FETCH=false
 IMAGE_URL_MAX_SIZE_MB=5
 ```
 
-Set them with the `EnableImageUrlFetch` and `ImageUrlAllowedHosts` stack parameters of either template, so a
-later stack update does not undo them.
+Set `ENABLE_IMAGE_URL_FETCH` and `IMAGE_URL_ALLOWED_HOSTS` with the `EnableImageUrlFetch` and
+`ImageUrlAllowedHosts` stack parameters of either template, so a later stack update does not undo them.
+`IMAGE_URL_MAX_SIZE_MB` has no stack parameter, and a stack update replaces the function's environment, so add it
+to the function's `Environment` in the template (or change the code default of 10) rather than on the deployed
+function.
 
 In addition:
 

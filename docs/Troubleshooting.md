@@ -44,7 +44,7 @@ matches nothing comes back as Bedrock's `ValidationException`; `GET /models` lis
 | `404` | Unknown model id in `GET /models/{id}`, or a Bedrock `ResourceNotFoundException` |
 | `413` | A remote image is larger than `IMAGE_URL_MAX_SIZE_MB` |
 | `429` | Bedrock throttling or quota exceeded, Cost Explorer throttling (`GET /billing/bedrock`), or the API Gateway stage limit (`{"message":"Too Many Requests"}`) |
-| `502` / `503` / `504` | Bedrock model error, model or service unavailable, or model timeout. `502 Cost Explorer: <code>` is a failed billing query (for example `AccessDeniedException` without `ce:GetCostAndUsage`); `503 The model list is unavailable` means listing the models failed before any list was loaded |
+| `502` / `503` / `504` | Bedrock model error, model or service unavailable or unreachable, or model timeout (also when Bedrock does not answer within the read timeout). `502 Cost Explorer: <code>` is a failed billing query (for example `AccessDeniedException` without `ce:GetCostAndUsage`); `503 The model list is unavailable` means listing the models failed before any list was loaded |
 | `500` | Unexpected error; see the logs |
 
 ## Common issues
@@ -58,7 +58,8 @@ The application reads the API key when it starts and stops if it cannot:
   full ARN, including the 6-character suffix Secrets Manager adds to the name.
 - `Please ensure the secret is a JSON string with an "api_key" field`: store the secret as key/value with the
   key `api_key`.
-- `... must be true or false` or `... must be a positive integer`: a setting has an invalid value, see
+- `... must be true or false`, `... must be a positive integer`, `PROMPT_CACHE_TTL must be 5m or 1h`,
+  `... must be a CloudWatch namespace` or `BILLING_TAG must be key=value`: a setting has an invalid value, see
   [Configuration](../README.md#configuration).
 
 ### Unknown model (`The provided model identifier is invalid`)
@@ -67,8 +68,8 @@ The application reads the API key when it starts and stops if it cannot:
 after the function started shows up there without a restart. Many current models are only available through
 an inference profile; use the profile id (`global.anthropic.claude-opus-5-5`, `global.cohere.embed-v4:0`)
 rather than the foundation model id. With `ENABLE_CROSS_REGION_INFERENCE` or
-`ENABLE_APPLICATION_INFERENCE_PROFILES` set to `false`, the gateway itself rejects ids that are not in that
-list (`Unsupported model ...`).
+`ENABLE_APPLICATION_INFERENCE_PROFILES` set to `false`, the gateway itself rejects chat model ids that are not in
+that list (`Unsupported model ...`); embeddings requests are passed to Bedrock as given.
 
 ### `GET /billing/bedrock` returns 0 with `tagged=true`
 
@@ -88,6 +89,13 @@ Newer models reject some OpenAI parameters. The gateway adjusts requests for the
 [`src/api/models/model_rules.py`](../src/api/models/model_rules.py)): for example it drops `temperature` and
 `top_p` for Claude 5, OpenAI GPT-5 and later, Grok and Kimi models. If a model returns an error such as `` `temperature` is deprecated for this model``,
 its family may need a rule; see [Supporting a new model family](../README.md#supporting-a-new-model-family).
+
+### Errors inside a stream
+
+Once a streaming response has started, a Bedrock failure (model error, throttling, timeout) reaches the client as
+an error event inside the HTTP 200, so the API Gateway `5XXError` metric does not count it. The function logs each
+one as `Stream error: ...`; with `AlarmEmail` set, the stack counts them in the `StreamErrors` metric (namespace
+`TokenMetricsNamespace`) and alarms at `ServerErrorsPerHour` in an hour.
 
 ### Throttling (429)
 

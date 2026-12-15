@@ -108,7 +108,7 @@ After creation, you'll see your secret in the Secrets Manager console. Make note
 3. Follow the prompts to configure:
    - ECR repository names (or use defaults)
    - Image tag (or use the default, `<commit>-<UTC time>`, which is new on every run)
-   - AWS region (or use default: `us-east-1`)
+   - AWS region (default: `AWS_REGION`, else `us-east-1`)
 
 4. The script will build and push both Lambda and ECS/Fargate images to your ECR repositories.
 
@@ -160,7 +160,8 @@ After creation, you'll see your secret in the Secrets Manager console. Make note
    - **AlarmEmail** (Lambda template only): (Optional) Email for the alarms (default empty, no alarms; the address
      must confirm the SNS subscription): no call for **IdleHours** (default 24), more than
      **SpikeInvocationsPerHour** calls in an hour (default 600), at least **ServerErrorsPerHour** 5XX responses in
-     an hour (default 5), and any Lambda throttling
+     an hour (default 5), as many errors inside streaming responses (which reach clients in an HTTP 200), and any
+     Lambda throttling
    - **CostTagKey**, **CostTagValue** (Lambda template only): (Optional) Tag on the function role. Bedrock bills
      each call to the calling principal, so once activated as a cost allocation tag it separates the gateway's
      Bedrock cost in Cost Explorer
@@ -270,11 +271,12 @@ For more information about creating and managing application inference profiles,
 
 ### Prompt Caching
 
-This proxy now supports **Prompt Caching** for Claude and Nova models, which can reduce costs by up to 90% and latency by up to 85% for workloads with repeated prompts.
+The gateway supports Bedrock **prompt caching**, which bills a repeated prompt prefix at a fraction of the input price after the first call.
 
 **Supported Models:**
 - Claude 3.7 Sonnet, Claude 3.5 Haiku and every later Claude model (Claude 4.x, Claude 5.x)
 - Nova models (Nova Micro, Nova Lite, Nova Pro, Nova Premier)
+- OpenAI GPT-6 and later on Bedrock (GPT-5, Grok and Kimi reject cache points)
 
 Cache points are never added for other models, even when caching is enabled, because Bedrock rejects them
 (for example Claude 3 Haiku and Claude 3.5 Sonnet).
@@ -356,7 +358,8 @@ For more information, see the [Amazon Bedrock Prompt Caching Guide](https://docs
 ### Bedrock bill (`GET /api/v1/billing/bedrock`)
 
 `GET /api/v1/billing/bedrock?start=YYYY-MM-DD&end=YYYY-MM-DD[&tagged=true]` (API key required) returns the period's
-Amazon Bedrock charges in the gateway's Region from Cost Explorer (`amount_usd`; `end` is exclusive, at most 93
+Amazon Bedrock usage charges in the gateway's Region from Cost Explorer (`amount_usd`, usage records only, without
+credits or refunds; `end` is exclusive, at most 93
 days), so a client that keeps its own usage ledger can check it against the bill without AWS credentials. The filter
 is fixed by the gateway: its Region, the services in `BILLING_SERVICES` (default `Amazon Bedrock Service,Amazon
 Bedrock`), and with `tagged=true` the cost allocation tag on its own role (`BILLING_TAG`, set by the Lambda template
@@ -402,10 +405,9 @@ shows in the `AWS/Logs` `EMFParsingErrors` and `EMFValidationErrors` metrics of 
 `TokenAlarmPerHour` (with `AlarmEmail` and `EnableTokenMetrics=true`, which the stack checks) adds an alarm on
 `InputTokens + OutputTokens + CacheWriteTokens` summed over an hour; cache reads, at a tenth of the input price,
 are left out. It emails the alarm topic when the threshold is crossed and when the hour after is back under it.
-`10000000` is a starting point for one heavy client: a typical heavy hour is about 1 to 2 million tokens
-including cache writes, and over 14 days the account-wide `AWS/Bedrock` total (an upper bound, other workloads
-included) had a 99th-percentile hour of 2.8 million and a highest hour of 12.8 million, during a client bug that
-rewrote the prompt cache on every call. Adjust it once a few weeks of the gateway's own metrics exist:
+`10000000` is a starting point for one heavy client, whose busy hours use a few million tokens including cache
+writes; a client that rewrites the prompt cache on every call can reach that. Set it above the busiest hour of a
+few weeks of the gateway's own metrics:
 
 ```bash
 # Hourly sums of the three alarmed metrics; add them up per hour and take a margin above the busiest one.
@@ -577,8 +579,8 @@ The application reads these environment variables. The templates set most of the
 | `API_KEY` | | The API key itself, for local runs |
 | `AWS_REGION` | `us-west-2` | Region used for Bedrock calls |
 | `API_ROUTE_PREFIX` | `/api/v1` | Path prefix of the API routes |
-| `ENABLE_CROSS_REGION_INFERENCE` | `true` | List system-defined inference profiles as models; `false` also rejects them in requests |
-| `ENABLE_APPLICATION_INFERENCE_PROFILES` | `true` | List application inference profiles as models; `false` also rejects them in requests |
+| `ENABLE_CROSS_REGION_INFERENCE` | `true` | List system-defined inference profiles as models; `false` also rejects them in chat requests (embeddings take ids as given) |
+| `ENABLE_APPLICATION_INFERENCE_PROFILES` | `true` | List application inference profiles as models; `false` also rejects them in chat requests (embeddings take ids as given) |
 | `ENABLE_PROMPT_CACHING` | `false` | Add cache points for models that support prompt caching |
 | `PROMPT_CACHE_TTL` | `5m` | Cache point TTL, `5m` or `1h` (Claude 4.5 and later) |
 | `ENABLE_IMAGE_URL_FETCH` | `true` | Allow remote http(s) image URLs |
