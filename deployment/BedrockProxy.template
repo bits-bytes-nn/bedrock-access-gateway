@@ -309,9 +309,10 @@ Resources:
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*"
 
-  # API Gateway Deployment. CloudFormation does not redeploy an unchanged Deployment,
-  # so after editing the RestApi Body, give this resource a new name to publish the change.
-  ApiDeploymentV1Routes:
+  # API Gateway Deployment. CloudFormation does not redeploy an unchanged Deployment, so the
+  # logical id ends in a hash of the RestApi Body: a changed Body needs a new name, which creates
+  # a new Deployment. test/test_templates.py fails until the name matches the Body.
+  ApiDeployment6301f21b96b4:
     Type: AWS::ApiGateway::Deployment
     Properties:
       RestApiId: !Ref RestApi
@@ -328,7 +329,7 @@ Resources:
     Type: AWS::ApiGateway::Stage
     Properties:
       RestApiId: !Ref RestApi
-      DeploymentId: !Ref ApiDeploymentV1Routes
+      DeploymentId: !Ref ApiDeployment6301f21b96b4
       StageName: api
       Description: API Stage with streaming support
       MethodSettings:
@@ -404,6 +405,36 @@ Resources:
           Value: BedrockProxyApi
         - Name: Stage
           Value: !Ref ApiStage
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: !Ref ServerErrorsPerHour
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  # Errors after a stream has started reach the client as an error event inside an HTTP 200,
+  # so the 5XX alarm above does not count them; the function logs each one as "Stream error:".
+  StreamErrorMetricFilter:
+    Type: AWS::Logs::MetricFilter
+    Condition: HasAlarmEmail
+    Properties:
+      LogGroupName: !Ref ProxyApiHandlerLogGroup
+      FilterPattern: '"Stream error:"'
+      MetricTransformations:
+        - MetricNamespace: !Ref TokenMetricsNamespace
+          MetricName: StreamErrors
+          MetricValue: "1"
+          Unit: Count
+
+  StreamErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HasAlarmEmail
+    Properties:
+      AlarmDescription: !Sub "At least ${ServerErrorsPerHour} error events inside streaming responses in an hour (any failure after the stream started, throttling included)."
+      Namespace: !Ref TokenMetricsNamespace
+      MetricName: StreamErrors
       Statistic: Sum
       Period: 3600
       EvaluationPeriods: 1
