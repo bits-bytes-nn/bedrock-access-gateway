@@ -6,7 +6,6 @@ from starlette.concurrency import run_in_threadpool
 from api.auth import api_key_auth
 from api.models.bedrock import get_embeddings_model
 from api.schema import EmbeddingsRequest, EmbeddingsResponse
-from api.setting import DEFAULT_EMBEDDING_MODEL
 
 router = APIRouter(
     prefix="/embeddings",
@@ -28,9 +27,7 @@ async def embeddings(
         ),
     ],
 ):
-    if embeddings_request.model.lower().startswith("text-embedding-"):
-        embeddings_request.model = DEFAULT_EMBEDDING_MODEL
-    # Exception will be raised if model not supported.
+    # Raises a 400 for a model without an embeddings adapter.
     model = get_embeddings_model(embeddings_request.model)
     # boto3 calls block, so run them off the event loop.
     return await run_in_threadpool(model.embed, embeddings_request)

@@ -7,7 +7,6 @@ from starlette.concurrency import run_in_threadpool
 from api.auth import api_key_auth
 from api.models.bedrock import BedrockModel
 from api.schema import ChatRequest, ChatResponse, ChatStreamResponse, Error
-from api.setting import DEFAULT_MODEL
 
 router = APIRouter(
     prefix="/chat",
@@ -34,12 +33,9 @@ async def chat_completions(
         ),
     ],
 ):
-    if chat_request.model.lower().startswith("gpt-"):
-        chat_request.model = DEFAULT_MODEL
-
     model = BedrockModel()
     # Raises for unsupported parameters; with a profile type disabled it may also list the
-    # models with blocking boto3 calls.
+    # models with blocking boto3 calls and resolve a model name without its provider.
     await run_in_threadpool(model.validate, chat_request)
     if chat_request.stream:
         # Awaiting first lets request errors return a status code before the stream starts.

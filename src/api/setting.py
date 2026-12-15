@@ -39,6 +39,22 @@ def _env_namespace(name: str, default: str) -> str:
     return value
 
 
+def _env_list(name: str, default: str) -> list[str]:
+    """Read a comma-separated environment variable, dropping empty items."""
+    return [item.strip() for item in os.environ.get(name, default).split(",") if item.strip()]
+
+
+def _env_tag(name: str) -> tuple[str, str] | None:
+    """Read a "key=value" cost allocation tag, or None when unset."""
+    value = (os.environ.get(name) or "").strip()
+    if not value:
+        return None
+    key, separator, tag_value = value.partition("=")
+    if not separator or not key.strip():
+        raise RuntimeError(f"{name} must be key=value, got {value!r}")
+    return key.strip(), tag_value.strip()
+
+
 API_ROUTE_PREFIX = os.environ.get("API_ROUTE_PREFIX", "/api/v1")
 
 TITLE = "Amazon Bedrock Proxy APIs"
@@ -49,11 +65,13 @@ Use OpenAI-Compatible RESTful APIs for Amazon Bedrock models.
 """
 
 DEBUG = _env_flag("DEBUG", False)
+# The API key: from a Secrets Manager secret (JSON with an "api_key" field) or, for local
+# runs, from API_KEY itself. See api/auth.py.
+API_KEY_SECRET_ARN = os.environ.get("API_KEY_SECRET_ARN") or None
+API_KEY = os.environ.get("API_KEY") or None
 # Comma-separated origins allowed by CORS, or "*".
-ALLOWED_ORIGINS = [origin.strip() for origin in os.environ.get("ALLOWED_ORIGINS", "*").split(",") if origin.strip()]
+ALLOWED_ORIGINS = _env_list("ALLOWED_ORIGINS", "*")
 AWS_REGION = os.environ.get("AWS_REGION", "us-west-2")
-DEFAULT_MODEL = os.environ.get("DEFAULT_MODEL", "global.anthropic.claude-opus-5-5")
-DEFAULT_EMBEDDING_MODEL = os.environ.get("DEFAULT_EMBEDDING_MODEL", "amazon.titan-embed-text-v2:0")
 ENABLE_CROSS_REGION_INFERENCE = _env_flag("ENABLE_CROSS_REGION_INFERENCE", True)
 ENABLE_APPLICATION_INFERENCE_PROFILES = _env_flag("ENABLE_APPLICATION_INFERENCE_PROFILES", True)
 ENABLE_PROMPT_CACHING = _env_flag("ENABLE_PROMPT_CACHING", False)
@@ -79,3 +97,8 @@ IMAGE_URL_MAX_SIZE_MB = _env_positive_int("IMAGE_URL_MAX_SIZE_MB", 10)
 # stdout to CloudWatch Logs, which turns the lines into metrics without an API call.
 ENABLE_TOKEN_METRICS = _env_flag("ENABLE_TOKEN_METRICS", False)
 TOKEN_METRICS_NAMESPACE = _env_namespace("TOKEN_METRICS_NAMESPACE", "BedrockAccessGateway")
+
+# GET /billing/bedrock (api/routers/billing.py): the Cost Explorer services counted as Bedrock,
+# and the cost allocation tag ("key=value") on the gateway's role that separates its share.
+BILLING_SERVICES = _env_list("BILLING_SERVICES", "Amazon Bedrock Service,Amazon Bedrock")
+BILLING_TAG = _env_tag("BILLING_TAG")

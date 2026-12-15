@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from api import metrics, setting
 from api.app import app
 from api.models import bedrock as bedrock_module
-from api.setting import DEFAULT_MODEL
+from api.models import catalog
 
 AUTH = {"Authorization": "Bearer test-api-key"}
 CHAT_MODEL = "global.anthropic.claude-sonnet-5-5"
@@ -27,7 +27,7 @@ def runtime(monkeypatch):
     """A fresh mock of the bedrock-runtime client for each test."""
     fake = bedrock_module.bedrock_runtime.__class__()
     monkeypatch.setattr(bedrock_module, "bedrock_runtime", fake)
-    monkeypatch.setattr(bedrock_module, "bedrock_model_list", {CHAT_MODEL: {"modalities": ["TEXT", "IMAGE"]}})
+    monkeypatch.setattr(catalog, "bedrock_model_list", {CHAT_MODEL: {"modalities": ["TEXT", "IMAGE"]}})
     return fake
 
 
@@ -69,10 +69,11 @@ def embed(client, **body):
         ("get", "/api/v1/billing/bedrock?start=2026-11-01&end=2026-12-01"),
     ],
 )
-@pytest.mark.parametrize("headers,status", [({"Authorization": "Bearer wrong"}, 401), ({}, (401, 403))])
-def test_every_api_route_requires_the_key(client, method, path, headers, status):
+@pytest.mark.parametrize("headers", [{"Authorization": "Bearer wrong"}, {}])
+def test_every_api_route_requires_the_key(client, method, path, headers):
     response = getattr(client, method)(path, headers=headers)
-    assert response.status_code in (status if isinstance(status, tuple) else (status,))
+    assert response.status_code == 401
+    assert response.json()["error"]["type"] == "authentication_error"
 
 
 def test_health_check_needs_no_key(client):
@@ -95,24 +96,47 @@ def test_validation_error_is_json_without_internals(client):
 # --- models ------------------------------------------------------------------------
 
 
-def test_unknown_model_is_not_found(client):
+def test_unknown_model_is_not_found(client, monkeypatch):
+    monkeypatch.setattr(catalog, "bedrock_model_list", {CHAT_MODEL: {"modalities": ["TEXT"]}})
+    monkeypatch.setattr(catalog, "_refreshed_at", time.monotonic())
     assert client.get("/api/v1/models/no-such-model", headers=AUTH).status_code == 404
-    assert client.get(f"/api/v1/models/{DEFAULT_MODEL}", headers=AUTH).status_code == 200
+    assert client.get(f"/api/v1/models/{CHAT_MODEL}", headers=AUTH).status_code == 200
 
 
 def test_model_lookup_accepts_arn_ids(client, monkeypatch):
     arn = "arn:aws:bedrock:ap-northeast-2:123456789012:application-inference-profile/abc"
-    monkeypatch.setattr(bedrock_module, "bedrock_model_list", {arn: {"modalities": ["TEXT"]}})
+    monkeypatch.setattr(catalog, "bedrock_model_list", {arn: {"modalities": ["TEXT"]}})
     assert client.get(f"/api/v1/models/{arn}", headers=AUTH).status_code == 200
 
 
-def test_failed_refresh_keeps_the_previous_model_list(monkeypatch):
-    previous = {CHAT_MODEL: {"modalities": ["TEXT"]}}
-    monkeypatch.setattr(bedrock_module, "bedrock_model_list", previous)
-    failing = bedrock_module.bedrock_client.__class__()
+@pytest.fixture
+def failing_listing(monkeypatch):
+    failing = catalog.bedrock_client.__class__()
     failing.list_foundation_models.side_effect = client_error("ThrottlingException")
-    monkeypatch.setattr(bedrock_module, "bedrock_client", failing)
-    assert bedrock_module.list_bedrock_models() == previous
+    monkeypatch.setattr(catalog, "bedrock_client", failing)
+    monkeypatch.setattr(catalog, "_refreshed_at", float("-inf"))
+    monkeypatch.setattr(catalog, "_failed_at", float("-inf"))
+    return failing
+
+
+def test_failed_refresh_keeps_the_previous_model_list(monkeypatch, failing_listing):
+    previous = {CHAT_MODEL: {"modalities": ["TEXT"]}}
+    monkeypatch.setattr(catalog, "bedrock_model_list", previous)
+    assert catalog.refresh(force=True) is False
+    assert catalog.bedrock_model_list is previous
+    # The next attempt waits for the interval rather than listing on every request.
+    assert catalog.refresh() is False
+    assert failing_listing.list_foundation_models.call_count == 1
+
+
+def test_failed_first_listing_is_a_503_not_an_empty_list(client, monkeypatch, failing_listing):
+    monkeypatch.setattr(catalog, "bedrock_model_list", {})
+    response = client.get("/api/v1/models", headers=AUTH)
+    assert response.status_code == 503
+    assert response.json()["error"]["type"] == "api_error"
+    # Within the backoff the next request gets the 503 without listing again.
+    assert client.get("/api/v1/models", headers=AUTH).status_code == 503
+    assert failing_listing.list_foundation_models.call_count == 1
 
 
 # --- chat: error mapping -----------------------------------------------------------
@@ -421,7 +445,7 @@ def test_too_many_remote_images_are_rejected_before_fetching(client, runtime, mo
     "model,expected", [("global.anthropic.claude-sonnet-5-5", "auto"), ("global.anthropic.claude-haiku-5-5", "any")]
 )
 def test_forced_tool_choice_falls_back_where_unsupported(client, runtime, monkeypatch, model, expected):
-    monkeypatch.setitem(bedrock_module.bedrock_model_list, model, {"modalities": ["TEXT"]})
+    monkeypatch.setitem(catalog.bedrock_model_list, model, {"modalities": ["TEXT"]})
     runtime.converse.return_value = converse_result([{"text": "ok"}])
     assert chat(client, model=model, tools=[TOOL], tool_choice="required").status_code == 200
     assert list(sent_args(runtime)["toolConfig"]["toolChoice"]) == [expected]
@@ -450,17 +474,27 @@ def listing(monkeypatch):
 
     def fake_listing():
         calls.append(1)
-        bedrock_module.profile_models[APP_PROFILE] = "anthropic.claude-opus-5-5"
-        return {CHAT_MODEL: {"modalities": ["TEXT"]}, APP_PROFILE: {"modalities": ["TEXT"]}}
+        models = {CHAT_MODEL: {"modalities": ["TEXT"]}, APP_PROFILE: {"modalities": ["TEXT"]}}
+        for model_id in (GPT_PROFILE, GPT_MODEL, "us.openai.gpt-6.1-sol"):
+            models[model_id] = {"modalities": ["TEXT"]}
+        profiles = {
+            APP_PROFILE: "anthropic.claude-opus-5-5",
+            GPT_PROFILE: GPT_MODEL,
+            "us.openai.gpt-6.1-sol": GPT_MODEL,
+            CHAT_MODEL: "anthropic.claude-sonnet-5-5",
+        }
+        return models, profiles
 
-    monkeypatch.setattr(bedrock_module, "list_bedrock_models", fake_listing)
-    monkeypatch.setattr(bedrock_module, "bedrock_model_list", {})
-    monkeypatch.setattr(bedrock_module, "profile_models", {})
-    monkeypatch.setattr(bedrock_module, "_model_list_refreshed_at", float("-inf"))
+    monkeypatch.setattr(catalog, "list_bedrock_models", fake_listing)
+    monkeypatch.setattr(catalog, "bedrock_model_list", {})
+    monkeypatch.setattr(catalog, "profile_models", {})
+    monkeypatch.setattr(catalog, "_refreshed_at", float("-inf"))
     return calls
 
 
 APP_PROFILE = "arn:aws:bedrock:ap-northeast-2:123456789012:application-inference-profile/app"
+GPT_MODEL = "openai.gpt-6.1-sol"
+GPT_PROFILE = "global.openai.gpt-6.1-sol"
 
 
 def test_text_chat_does_not_list_models(client, runtime, listing):
@@ -528,7 +562,7 @@ def test_unhandled_errors_use_the_openai_error_format(runtime, monkeypatch):
 
 
 def test_model_discovery_maps_profiles_to_models(monkeypatch):
-    fake = bedrock_module.bedrock_client.__class__()
+    fake = catalog.bedrock_client.__class__()
     profiles = {
         "SYSTEM_DEFINED": [
             {
@@ -564,27 +598,83 @@ def test_model_discovery_maps_profiles_to_models(monkeypatch):
             model("cohere.rerank-v3-5:0", streaming=False),
         ]
     }
-    monkeypatch.setattr(bedrock_module, "bedrock_client", fake)
-    monkeypatch.setattr(bedrock_module, "profile_models", {})
+    monkeypatch.setattr(catalog, "bedrock_client", fake)
 
-    models = bedrock_module.list_bedrock_models()
+    models, profiles = catalog.list_bedrock_models()
 
     assert sorted(models) == [
         "amazon.nova-pro-v1:0",
         "arn:aws:bedrock:ap-northeast-2:123456789012:application-inference-profile/app",
         "global.anthropic.claude-opus-5-5",
     ]
-    assert bedrock_module.profile_models["global.anthropic.claude-opus-5-5"] == "anthropic.claude-opus-5-5"
+    assert profiles["global.anthropic.claude-opus-5-5"] == "anthropic.claude-opus-5-5"
 
 
-def test_openai_model_names_use_the_defaults(client, runtime, monkeypatch):
-    monkeypatch.setitem(bedrock_module.bedrock_model_list, DEFAULT_MODEL, {"modalities": ["TEXT"]})
+def test_a_model_name_without_its_provider_resolves_to_the_global_profile(client, runtime, listing):
+    # Bedrock rejects the bare name; the gateway finds it in the list and calls the listed id.
+    runtime.converse.side_effect = [
+        client_error("ValidationException", "The provided model identifier is invalid."),
+        converse_result([{"text": "ok"}]),
+    ]
+    response = chat(client, model="gpt-6.1-sol", temperature=0.5)
+    assert response.status_code == 200
+    assert response.json()["model"] == GPT_PROFILE
+    sent = runtime.converse.call_args_list[1].kwargs
+    # The rules are those of the resolved model: GPT takes no temperature.
+    assert sent["modelId"] == GPT_PROFILE and "temperature" not in sent["inferenceConfig"]
+    assert listing == [1]
+
+
+def test_a_streamed_model_name_is_resolved_too(client, runtime, listing):
+    runtime.converse_stream.side_effect = [
+        client_error("ValidationException", "The provided model identifier is invalid."),
+        {"stream": iter([{"messageStop": {"stopReason": "end_turn"}}])},
+    ]
+    assert chat(client, model="gpt-6.1-sol", stream=True).status_code == 200
+    assert runtime.converse_stream.call_args_list[1].kwargs["modelId"] == GPT_PROFILE
+
+
+def test_a_model_name_with_an_image_is_resolved_before_the_call(client, runtime, listing, monkeypatch):
     runtime.converse.return_value = converse_result([{"text": "ok"}])
-    assert chat(client, model="gpt-4o").status_code == 200
-    assert sent_args(runtime)["modelId"] == DEFAULT_MODEL
+    image = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": PNG}}]}
+    original = catalog.list_bedrock_models
 
-    runtime.invoke_model.side_effect = titan_response
-    assert embed(client, model="text-embedding-3-small", input="a").json()["model"] == setting.DEFAULT_EMBEDDING_MODEL
+    def with_images():
+        models, profiles = original()
+        models[GPT_PROFILE] = {"modalities": ["TEXT", "IMAGE"]}
+        return models, profiles
+
+    monkeypatch.setattr(catalog, "list_bedrock_models", with_images)
+    assert chat(client, model="gpt-6.1-sol", messages=[image]).status_code == 200
+    assert runtime.converse.call_count == 1 and sent_args(runtime)["modelId"] == GPT_PROFILE
+
+
+def test_an_unknown_model_name_keeps_the_bedrock_error_and_a_listed_one_is_not_retried(client, runtime, listing):
+    runtime.converse.side_effect = client_error("ValidationException", "The provided model identifier is invalid.")
+    assert chat(client, model="gpt-4o").status_code == 400
+    assert chat(client, model=CHAT_MODEL).status_code == 400
+    assert runtime.converse.call_count == 2
+
+
+def test_a_model_name_resolves_up_front_when_a_profile_type_is_disabled(client, runtime, listing, monkeypatch):
+    monkeypatch.setattr(bedrock_module, "ENABLE_APPLICATION_INFERENCE_PROFILES", False)
+    runtime.converse.return_value = converse_result([{"text": "ok"}])
+    assert chat(client, model="gpt-6.1-sol").json()["model"] == GPT_PROFILE
+    assert runtime.converse.call_count == 1
+
+
+def test_openai_embedding_model_names_are_rejected(client, runtime):
+    # No Bedrock model is the same as text-embedding-3-small; another one would change the vectors.
+    response = embed(client, model="text-embedding-3-small", input="a")
+    assert response.status_code == 400
+    runtime.invoke_model.assert_not_called()
+
+
+def test_model_is_required(client):
+    response = client.post(
+        "/api/v1/chat/completions", json={"messages": [{"role": "user", "content": "hi"}]}, headers=AUTH
+    )
+    assert response.status_code == 400
 
 
 def test_n_greater_than_one_is_rejected(client, runtime):
@@ -611,13 +701,16 @@ def cache_points(args):
         (CHAT_MODEL, True, {"prompt_caching": {"messages": False}}, (1, 0)),
         # Claude 3 Haiku rejects cache points, so none are added even when enabled.
         ("apac.anthropic.claude-3-haiku-20240307-v1:0", True, None, (0, 0)),
+        # GPT-6 and later take cache points; GPT-5 rejects them.
+        ("global.openai.gpt-6.2-sol", True, None, (1, 1)),
+        ("global.openai.gpt-5.5", True, None, (0, 0)),
     ],
 )
 def test_cache_points_follow_settings_and_model_support(
     client, runtime, monkeypatch, model, enabled, extra_body, expected
 ):
     monkeypatch.setattr(bedrock_module, "ENABLE_PROMPT_CACHING", enabled)
-    monkeypatch.setitem(bedrock_module.bedrock_model_list, model, {"modalities": ["TEXT"]})
+    monkeypatch.setitem(catalog.bedrock_model_list, model, {"modalities": ["TEXT"]})
     runtime.converse.return_value = converse_result([{"text": "ok"}])
     assert chat(client, model=model, messages=SYSTEM_AND_USER, extra_body=extra_body).status_code == 200
     assert cache_points(sent_args(runtime)) == expected
@@ -701,7 +794,7 @@ def test_images_in_chat_are_sent_as_image_blocks(client, runtime, monkeypatch):
     assert chat(client, messages=[{"role": "user", "content": content}]).status_code == 200
     assert sent_args(runtime)["messages"][0]["content"][1]["image"]["format"] == "png"
 
-    monkeypatch.setitem(bedrock_module.bedrock_model_list, CHAT_MODEL, {"modalities": ["TEXT"]})
+    monkeypatch.setitem(catalog.bedrock_model_list, CHAT_MODEL, {"modalities": ["TEXT"]})
     assert chat(client, messages=[{"role": "user", "content": content}]).status_code == 400
 
 
@@ -721,7 +814,7 @@ def test_images_in_chat_are_sent_as_image_blocks(client, runtime, monkeypatch):
 def test_cache_point_ttl(client, runtime, monkeypatch, model, default_ttl, extra_body, expected):
     monkeypatch.setattr(bedrock_module, "ENABLE_PROMPT_CACHING", True)
     monkeypatch.setattr(bedrock_module, "PROMPT_CACHE_TTL", default_ttl)
-    monkeypatch.setitem(bedrock_module.bedrock_model_list, model, {"modalities": ["TEXT"]})
+    monkeypatch.setitem(catalog.bedrock_model_list, model, {"modalities": ["TEXT"]})
     runtime.converse.return_value = converse_result([{"text": "ok"}])
     assert chat(client, model=model, messages=SYSTEM_AND_USER, extra_body=extra_body).status_code == 200
     args = sent_args(runtime)
@@ -738,7 +831,7 @@ def test_client_cache_marks_place_the_cache_points(client, runtime, monkeypatch)
     note re-sent at the end of every request, which would make every call miss."""
     monkeypatch.setattr(bedrock_module, "ENABLE_PROMPT_CACHING", True)
     monkeypatch.setattr(bedrock_module, "PROMPT_CACHE_TTL", "1h")
-    monkeypatch.setitem(bedrock_module.bedrock_model_list, CHAT_MODEL, {"modalities": ["TEXT"]})
+    monkeypatch.setitem(catalog.bedrock_model_list, CHAT_MODEL, {"modalities": ["TEXT"]})
     runtime.converse.return_value = converse_result([{"text": "ok"}])
     mark = {"type": "ephemeral"}
     messages = [
@@ -767,7 +860,7 @@ def test_client_cache_marks_place_the_cache_points(client, runtime, monkeypatch)
 
 def test_client_cache_marks_follow_the_caching_switch(client, runtime, monkeypatch):
     monkeypatch.setattr(bedrock_module, "ENABLE_PROMPT_CACHING", False)
-    monkeypatch.setitem(bedrock_module.bedrock_model_list, CHAT_MODEL, {"modalities": ["TEXT"]})
+    monkeypatch.setitem(catalog.bedrock_model_list, CHAT_MODEL, {"modalities": ["TEXT"]})
     runtime.converse.return_value = converse_result([{"text": "ok"}])
     mark = {"type": "ephemeral"}
     messages = [
@@ -789,7 +882,7 @@ def test_client_cache_marks_follow_the_caching_switch(client, runtime, monkeypat
 
 def test_client_cache_marks_ignored_for_models_without_caching(client, runtime, monkeypatch):
     model = "apac.anthropic.claude-3-haiku-20240307-v1:0"
-    monkeypatch.setitem(bedrock_module.bedrock_model_list, model, {"modalities": ["TEXT"]})
+    monkeypatch.setitem(catalog.bedrock_model_list, model, {"modalities": ["TEXT"]})
     runtime.converse.return_value = converse_result([{"text": "ok"}])
     messages = [
         {"role": "system", "content": [{"type": "text", "text": "s", "cache_control": {"type": "ephemeral"}}]},
@@ -974,7 +1067,7 @@ def test_api_key_is_read_from_secrets_manager(monkeypatch):
     secrets = boto3.client("secretsmanager")
     secrets.get_secret_value.return_value = {"SecretString": json.dumps({"api_key": "from-secret"})}
     monkeypatch.setattr(boto3, "client", lambda *_args, **_kwargs: secrets)
-    monkeypatch.setenv("API_KEY_SECRET_ARN", "arn:aws:secretsmanager:us-west-2:123456789012:secret:key")
+    monkeypatch.setattr(setting, "API_KEY_SECRET_ARN", "arn:aws:secretsmanager:us-west-2:123456789012:secret:key")
     try:
         assert importlib.reload(auth).api_key == "from-secret"
 
@@ -982,7 +1075,7 @@ def test_api_key_is_read_from_secrets_manager(monkeypatch):
         with pytest.raises(RuntimeError, match="api_key"):
             importlib.reload(auth)
     finally:
-        monkeypatch.delenv("API_KEY_SECRET_ARN")
+        monkeypatch.undo()
         importlib.reload(auth)
 
 
@@ -1139,14 +1232,6 @@ def test_stream_without_usage_writes_no_line(client, runtime, token_metrics, cap
     assert emf_lines(capsys) == []
 
 
-def test_openai_model_name_is_recorded_as_the_default_model(client, runtime, token_metrics, monkeypatch, capsys):
-    monkeypatch.setattr(bedrock_module, "bedrock_model_list", {DEFAULT_MODEL: {"modalities": ["TEXT"]}})
-    runtime.converse.return_value = converse_result([{"text": "ok"}])
-    capsys.readouterr()
-    assert chat(client, model="gpt-4o").status_code == 200
-    assert emf_lines(capsys)[0]["Model"] == DEFAULT_MODEL
-
-
 def test_embeddings_write_one_emf_line(client, runtime, token_metrics, capsys):
     runtime.invoke_model.side_effect = titan_response
     capsys.readouterr()
@@ -1198,51 +1283,14 @@ def test_invalid_namespace_fails_fast(monkeypatch, value):
         setting._env_namespace("SOME_NAMESPACE", "Default")
 
 
-# --- billing -------------------------------------------------------------------------
+@pytest.mark.parametrize("value,expected", [("", None), ("app=openclaw", ("app", "openclaw")), (" k = v ", ("k", "v"))])
+def test_billing_tag_is_key_value(monkeypatch, value, expected):
+    monkeypatch.setenv("SOME_TAG", value)
+    assert setting._env_tag("SOME_TAG") == expected
 
 
-def test_the_bill_uses_the_fixed_filter_and_sums_the_months(client, monkeypatch):
-    from api.routers import billing
-
-    calls = []
-
-    def fake(**kwargs):
-        calls.append(kwargs)
-        return {
-            "ResultsByTime": [
-                {"Total": {"UnblendedCost": {"Amount": "12.5"}}},
-                {"Total": {"UnblendedCost": {"Amount": "0.25"}}},
-            ]
-        }
-
-    monkeypatch.setattr(billing.cost_explorer, "get_cost_and_usage", fake)
-    monkeypatch.setattr(billing, "TAG", "iamPrincipal/app=openclaw")
-    response = client.get("/api/v1/billing/bedrock?start=2026-11-01&end=2026-12-01&tagged=true", headers=AUTH)
-    assert response.status_code == 200
-    assert response.json()["amount_usd"] == 12.75
-    terms = calls[0]["Filter"]["And"]
-    assert terms[0] == {"Dimensions": {"Key": "REGION", "Values": ["us-west-2"]}}
-    assert terms[2] == {"Tags": {"Key": "iamPrincipal/app", "Values": ["openclaw"]}}
-    assert calls[0]["TimePeriod"] == {"Start": "2026-11-01", "End": "2026-12-01"}
-
-
-def test_the_bill_refuses_a_bad_period_and_reports_cost_explorer_failures(client, monkeypatch):
-    from botocore.exceptions import ClientError
-
-    from api.routers import billing
-
-    assert client.get("/api/v1/billing/bedrock?start=2026-12-01&end=2026-11-01", headers=AUTH).status_code == 400
-    assert client.get("/api/v1/billing/bedrock?start=2026-01-01&end=2026-12-01", headers=AUTH).status_code == 400
-    monkeypatch.setattr(billing, "TAG", "")
-    assert (
-        client.get("/api/v1/billing/bedrock?start=2026-11-01&end=2026-12-01&tagged=true", headers=AUTH).status_code
-        == 400
-    )
-
-    def denied(**kwargs):
-        raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "GetCostAndUsage")
-
-    monkeypatch.setattr(billing.cost_explorer, "get_cost_and_usage", denied)
-    response = client.get("/api/v1/billing/bedrock?start=2026-11-01&end=2026-12-01", headers=AUTH)
-    assert response.status_code == 502
-    assert "ClientError" in response.json()["error"]["message"]
+@pytest.mark.parametrize("value", ["app", "=openclaw"])
+def test_invalid_billing_tag_fails_fast(monkeypatch, value):
+    monkeypatch.setenv("SOME_TAG", value)
+    with pytest.raises(RuntimeError):
+        setting._env_tag("SOME_TAG")

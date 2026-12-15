@@ -3,8 +3,6 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from api.setting import DEFAULT_MODEL
-
 
 class Model(BaseModel):
     id: str
@@ -115,7 +113,7 @@ class ResponseFormat(BaseModel):
 
 class ChatRequest(BaseModel):
     messages: list[SystemMessage | UserMessage | AssistantMessage | ToolMessage | DeveloperMessage]
-    model: str = DEFAULT_MODEL
+    model: str
     frequency_penalty: float | None = Field(default=0.0, le=2.0, ge=-2.0)  # Not used
     presence_penalty: float | None = Field(default=0.0, le=2.0, ge=-2.0)  # Not used
     stream: bool | None = False
@@ -125,7 +123,9 @@ class ChatRequest(BaseModel):
     user: str | None = None  # Not used
     max_tokens: int | None = Field(default=None, ge=1)
     max_completion_tokens: int | None = Field(default=None, ge=1)
-    reasoning_effort: Literal["low", "medium", "high"] | None = None
+    # Passed on as given to models that take an effort level (Claude adaptive thinking, GPT,
+    # Grok); budgeted Claude thinking takes low, medium or high.
+    reasoning_effort: str | None = None
     n: int | None = Field(default=1, ge=1)  # Only 1 is supported
     response_format: ResponseFormat | None = None
     tools: list[Tool] | None = None

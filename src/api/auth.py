@@ -1,6 +1,5 @@
 import hmac
 import json
-import os
 from typing import Annotated
 
 import boto3
@@ -8,20 +7,21 @@ from botocore.exceptions import ClientError
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-api_key_secret_arn = os.environ.get("API_KEY_SECRET_ARN")
-api_key_env = os.environ.get("API_KEY")
-if api_key_secret_arn:
+from api import setting
+
+# Read once at startup; a rotated key takes effect when new instances start.
+if setting.API_KEY_SECRET_ARN:
     sm = boto3.client("secretsmanager")
     try:
-        response = sm.get_secret_value(SecretId=api_key_secret_arn)
+        response = sm.get_secret_value(SecretId=setting.API_KEY_SECRET_ARN)
         api_key = json.loads(response["SecretString"])["api_key"]
     except ClientError as e:
         raise RuntimeError("Unable to retrieve API KEY, please ensure the secret ARN is correct") from e
     except (KeyError, TypeError, json.JSONDecodeError):
         # The secret value itself is deliberately not chained into the traceback.
         raise RuntimeError('Please ensure the secret is a JSON string with an "api_key" field') from None
-elif api_key_env:
-    api_key = api_key_env
+elif setting.API_KEY:
+    api_key = setting.API_KEY
 else:
     raise RuntimeError("API Key is not configured. Please set up your API Key.")
 

@@ -123,7 +123,12 @@ def rules_for(model_id: str) -> ModelRules:
     if (gpt and int(gpt.group(1)) >= 5) or "xai.grok" in model_id:
         # "This model doesn't support the temperature field" (and topP). Their Converse
         # integration takes the effort as reasoning_config; GPT-6 rejects reasoning_effort.
-        return ModelRules(sampling=Sampling.NONE, thinking=Thinking.EFFORT_STRING)
+        # Cache points: GPT-6 and later; GPT-5 and Grok reject them ("did not allow prompt caching").
+        return ModelRules(
+            sampling=Sampling.NONE,
+            thinking=Thinking.EFFORT_STRING,
+            prompt_caching=bool(gpt) and int(gpt.group(1)) >= 6,
+        )
     if "moonshotai.kimi" in model_id:
         return ModelRules(sampling=Sampling.NONE)
     if "meta.llama3-1-" in model_id:

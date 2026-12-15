@@ -1,9 +1,9 @@
 import base64
+import functools
 import json
 import logging
 import re
 import struct
-import threading
 import time
 import uuid
 from abc import ABC, abstractmethod
@@ -19,6 +19,7 @@ from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 
 from api.image_url import parse_image_url
 from api.metrics import record_tokens
+from api.models import catalog
 from api.models.model_rules import ModelRules, Sampling, Thinking, rules_for
 from api.schema import (
     AssistantMessage,
@@ -48,7 +49,6 @@ from api.schema import (
 from api.setting import (
     AWS_REGION,
     DEBUG,
-    DEFAULT_MODEL,
     ENABLE_APPLICATION_INFERENCE_PROFILES,
     ENABLE_CROSS_REGION_INFERENCE,
     ENABLE_PROMPT_CACHING,
@@ -111,20 +111,19 @@ bedrock_runtime = boto3.client(
     region_name=AWS_REGION,
     config=config,
 )
-bedrock_client = boto3.client(
-    service_name="bedrock",
-    region_name=AWS_REGION,
-    config=config,
-)
 
-ENCODER = tiktoken.get_encoding("cl100k_base")
 
-# Inference profile id or ARN (system defined and application) -> foundation model id,
-# so model rules apply to profiles without parsing their ids.
-profile_models: dict[str, str] = {}
+@functools.cache
+def encoder() -> tiktoken.Encoding:
+    """The cl100k encoding, loaded on first use: only token estimates and token-id inputs need it."""
+    return tiktoken.get_encoding("cl100k_base")
+
 
 # Bedrock rejects Claude thinking budgets below this value
 MIN_THINKING_BUDGET_TOKENS = 1024
+# Share of max_tokens a budgeted thinking model may think for, by reasoning_effort. High still
+# leaves room for the answer; spending almost all of max_tokens on thinking returns no content.
+BUDGET_RATIOS = {"low": 0.3, "medium": 0.6, "high": 0.8}
 
 # Added to the system prompt for response_format json_object, which Converse cannot enforce.
 JSON_OBJECT_INSTRUCTION = "Respond with a single valid JSON object and no other text."
@@ -152,93 +151,6 @@ def _dict_image_url(part: dict) -> str | None:
 # so this bounds how long one request can spend downloading. Converse accepts at
 # most 20 images per request for most models anyway.
 MAX_REMOTE_IMAGES_PER_REQUEST = 20
-
-
-def list_bedrock_models() -> dict:
-    """List the text models the gateway serves.
-
-    Combines on-demand foundation models with the system defined (cross-Region) and
-    application inference profiles for them, each when enabled by its setting.
-    """
-    global profile_models
-    model_list = {}
-    profiles = {}
-    try:
-        profile_types = []
-        if ENABLE_CROSS_REGION_INFERENCE:
-            profile_types.append(("SYSTEM_DEFINED", "inferenceProfileId"))
-        if ENABLE_APPLICATION_INFERENCE_PROFILES:
-            profile_types.append(("APPLICATION", "inferenceProfileArn"))
-        paginator = bedrock_client.get_paginator("list_inference_profiles")
-        for profile_type, id_key in profile_types:
-            for page in paginator.paginate(maxResults=1000, typeEquals=profile_type):
-                for profile in page["inferenceProfileSummaries"]:
-                    models = profile.get("models") or [{}]
-                    # Every model in a profile is the same model in a different Region.
-                    model_arn = models[0].get("modelArn", "")
-                    if profile.get(id_key) and model_arn:
-                        profiles[profile[id_key]] = model_arn.split("/")[-1]
-
-        # Only text output models; filters out image generation and similar models.
-        response = bedrock_client.list_foundation_models(byOutputModality="TEXT")
-        for model in response["modelSummaries"]:
-            model_id = model["modelId"]
-            # Streaming and lifecycle filter out rerank and retired models.
-            if not model.get("responseStreamingSupported", True):
-                continue
-            if model.get("modelLifecycle", {}).get("status", "ACTIVE") not in ("ACTIVE", "LEGACY"):
-                continue
-            entry = {"modalities": model["inputModalities"]}
-            if "ON_DEMAND" in model.get("inferenceTypesSupported", []):
-                model_list[model_id] = entry
-            for profile_id, profile_model in profiles.items():
-                if profile_model == model_id:
-                    model_list[profile_id] = entry
-    except Exception as e:
-        logger.error("Unable to list models: %s", e)
-        # Keep serving the last good list rather than dropping every model but the default.
-        if bedrock_model_list:
-            return bedrock_model_list
-    else:
-        # Swap in the new mapping in one step so readers never see a partial one.
-        profile_models = profiles
-
-    if not model_list:
-        # Listing failed with no earlier list; serve the default model until a refresh succeeds.
-        model_list[DEFAULT_MODEL] = {"modalities": ["TEXT", "IMAGE"]}
-
-    return model_list
-
-
-# Loaded on first use rather than at startup: listing takes about a second of every cold
-# start, and a chat request needs it only for an image, an application inference profile or
-# a disabled profile type. Bedrock itself rejects model ids it does not know.
-bedrock_model_list: dict = {}
-_model_list_refreshed_at = float("-inf")
-_model_list_lock = threading.Lock()
-# A model missing from the list triggers a refresh at most this often, so a model or
-# profile enabled later (or a failed listing) recovers on its own.
-MODEL_LIST_REFRESH_INTERVAL_SECONDS = 60
-
-
-def refresh_model_list(force: bool = False) -> bool:
-    """Reload the model list, at most once per interval unless forced. Returns whether it ran."""
-    global bedrock_model_list, _model_list_refreshed_at
-    with _model_list_lock:
-        if not force and time.monotonic() - _model_list_refreshed_at < MODEL_LIST_REFRESH_INTERVAL_SECONDS:
-            return False
-        bedrock_model_list = list_bedrock_models()
-        _model_list_refreshed_at = time.monotonic()
-        return True
-
-
-def is_model_listed(model_id: str) -> bool:
-    """Whether a model is listed, loading or refreshing the list (rate limited) when it is not."""
-    if model_id in bedrock_model_list:
-        return True
-    if refresh_model_list():
-        logger.info("Refreshed the model list after a request for %s", model_id)
-    return model_id in bedrock_model_list
 
 
 class BedrockModel:
@@ -272,32 +184,26 @@ class BedrockModel:
             data = "[DONE]"
         return f"data: {data}\n\n".encode()
 
-    def list_models(self) -> list[str]:
-        """Always refresh the latest model list"""
-        refresh_model_list(force=True)
-        return list(bedrock_model_list.keys())
-
     def validate(self, chat_request: ChatRequest):
         """Perform basic validation on requests. Blocking: may refresh the model list."""
         if chat_request.n is not None and chat_request.n > 1:
             raise HTTPException(status_code=400, detail="n greater than 1 is not supported")
-        # Only a disabled profile type needs the list; otherwise Bedrock rejects unknown ids.
+        # Only a disabled profile type needs the list; otherwise Bedrock rejects unknown ids
+        # and _invoke_bedrock resolves a model name without its provider then.
         if ENABLE_CROSS_REGION_INFERENCE and ENABLE_APPLICATION_INFERENCE_PROFILES:
             return
-        if not is_model_listed(chat_request.model):
-            logger.warning("Unsupported model: %s", chat_request.model)
-            if "application-inference-profile" in chat_request.model:
-                detail = (
-                    f"Application profile {chat_request.model} not found. "
-                    "Available profiles can be listed via GET /models API. "
-                    "Ensure ENABLE_APPLICATION_INFERENCE_PROFILES=true and "
-                    "the profile exists in your AWS account."
-                )
-            else:
-                detail = (
-                    f"Unsupported model {chat_request.model}, please use models API to get a list of supported models"
-                )
-            raise HTTPException(status_code=400, detail=detail)
+        if catalog.is_listed(chat_request.model):
+            return
+        resolved = catalog.resolve_name(chat_request.model)
+        if resolved:
+            logger.info("Model %s resolved to %s", chat_request.model, resolved)
+            chat_request.model = resolved
+            return
+        logger.warning("Unsupported model: %s", chat_request.model)
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported model {chat_request.model}; GET /models lists the models this gateway serves",
+        )
 
     @staticmethod
     def _rules(model_id: str) -> ModelRules:
@@ -306,16 +212,44 @@ class BedrockModel:
         System defined profile ids contain their model id; an application inference profile
         ARN does not, so its model comes from the (lazily loaded) profile listing.
         """
-        if model_id not in profile_models and ":application-inference-profile/" in model_id:
-            is_model_listed(model_id)
-        return rules_for(profile_models.get(model_id, model_id))
+        return rules_for(catalog.foundation_model(model_id))
 
     async def _invoke_bedrock(self, chat_request: ChatRequest, stream=False):
-        """Convert the request and call Converse, mapping Bedrock errors to HTTP errors."""
+        """Convert the request and call Converse, mapping Bedrock errors to HTTP errors.
+
+        A model name Bedrock rejects is looked up once in the model list without its provider
+        (gpt-5.5 for openai.gpt-5.5), and the call is made again with the listed id.
+        """
         if DEBUG:
             logger.info("Raw request: %s", chat_request.model_dump_json())
         self.reasoning_in_content = _json_format(chat_request) is None
+        if any(True for _ in self._image_urls(chat_request)):
+            # The modality check needs the listed id, so resolve before converting the images.
+            resolved = await run_in_threadpool(catalog.resolve_name, chat_request.model)
+            if resolved:
+                logger.info("Model %s resolved to %s", chat_request.model, resolved)
+                chat_request.model = resolved
+        try:
+            return await self._converse(chat_request, stream)
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") != "ValidationException":
+                raise bedrock_error_to_http(e, chat_request.model) from e
+            # Only a model the list does not have can be the cause, so a listed one is not retried.
+            try:
+                resolved = await run_in_threadpool(catalog.resolve_name, chat_request.model)
+            except HTTPException:
+                # No model list: report Bedrock's own error rather than the listing failure.
+                resolved = None
+            if not resolved:
+                raise bedrock_error_to_http(e, chat_request.model) from e
+            logger.info("Model %s resolved to %s", chat_request.model, resolved)
+            chat_request.model = resolved
+        try:
+            return await self._converse(chat_request, stream)
+        except ClientError as e:
+            raise bedrock_error_to_http(e, chat_request.model) from e
 
+    async def _converse(self, chat_request: ChatRequest, stream: bool):
         # Converting the request can fetch remote images, so it runs in the thread pool.
         try:
             args = await run_in_threadpool(self._parse_request, chat_request)
@@ -323,11 +257,12 @@ class BedrockModel:
             raise HTTPException(status_code=400, detail=f"Tool call arguments must be valid JSON: {e}") from e
         if DEBUG:
             logger.info("Bedrock request: %s", args)
-
         try:
             if stream:
                 return await run_in_threadpool(bedrock_runtime.converse_stream, **args)
             return await run_in_threadpool(bedrock_runtime.converse, **args)
+        except ClientError:
+            raise
         except Exception as e:
             raise bedrock_error_to_http(e, chat_request.model) from e
 
@@ -650,10 +585,12 @@ class BedrockModel:
             additional_fields.update({k: v for k, v in chat_request.extra_body.items() if k != "prompt_caching"})
         if additional_fields:
             args["additionalModelRequestFields"] = additional_fields
-        budget_thinking = rules.thinking is Thinking.BUDGET and any(
+        # Claude thinking, budgeted or adaptive, from reasoning_effort or passed through extra_body.
+        claude_thinking = rules.thinking in (Thinking.BUDGET, Thinking.ADAPTIVE) and any(
             isinstance(additional_fields.get(key), dict) and additional_fields[key].get("type") != "disabled"
             for key in ("reasoning_config", "thinking")
         )
+        budget_thinking = claude_thinking and rules.thinking is Thinking.BUDGET
 
         if rules.sampling is Sampling.NONE or budget_thinking:
             inference_config.pop("temperature", None)
@@ -676,7 +613,8 @@ class BedrockModel:
             # Some models reject toolChoice; "none" cannot be expressed, so it falls back to auto.
             if chat_request.tool_choice and chat_request.tool_choice != "none" and rules.tool_choice:
                 tool_choice = self._convert_tool_choice(chat_request.tool_choice)
-                if "auto" not in tool_choice and (budget_thinking or not rules.forced_tool_choice):
+                # Claude rejects a forced tool choice while thinking.
+                if "auto" not in tool_choice and (claude_thinking or not rules.forced_tool_choice):
                     logger.warning("%s does not accept a forced tool choice here, using auto", chat_request.model)
                     tool_choice = {"auto": {}}
                 tool_config["toolChoice"] = tool_choice
@@ -707,6 +645,11 @@ class BedrockModel:
         if rules.thinking is Thinking.EFFORT_STRING:
             return {"reasoning_config": effort}
         if rules.thinking is Thinking.BUDGET:
+            if effort not in BUDGET_RATIOS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"reasoning_effort must be one of {', '.join(BUDGET_RATIOS)} for {chat_request.model}",
+                )
             if max_tokens is None:
                 raise HTTPException(
                     status_code=400,
@@ -777,7 +720,7 @@ class BedrockModel:
             if self.reasoning_in_content:
                 text = f"<think>{reasoning}</think>{text}"
             usage.completion_tokens_details = CompletionTokensDetails(
-                reasoning_tokens=len(ENCODER.encode(reasoning)), audio_tokens=0
+                reasoning_tokens=len(encoder().encode(reasoning)), audio_tokens=0
             )
         message = ChatResponseMessage(role="assistant", content=(text or None) if tool_calls else text)
         if tool_calls:
@@ -857,7 +800,7 @@ class BedrockModel:
             elif "reasoningContent" in delta:
                 if "text" in delta["reasoningContent"]:
                     content = delta["reasoningContent"]["text"]
-                    self.reasoning_tokens += len(ENCODER.encode(content))
+                    self.reasoning_tokens += len(encoder().encode(content))
                     if not self.reasoning_in_content:
                         return None
                     if not self.think_emitted:
@@ -969,7 +912,7 @@ class BedrockModel:
 
     @staticmethod
     def is_supported_modality(model_id: str, modality: str = "IMAGE") -> bool:
-        return is_model_listed(model_id) and modality in bedrock_model_list.get(model_id, {}).get("modalities", [])
+        return modality in catalog.modalities(model_id)
 
     def _convert_tool_spec(self, func: Function) -> dict:
         tool_spec = {
@@ -982,17 +925,10 @@ class BedrockModel:
             tool_spec["description"] = func.description
         return {"toolSpec": tool_spec}
 
-    def _calc_budget_tokens(self, max_tokens: int, reasoning_effort: Literal["low", "medium", "high"]) -> int:
-        # Helper function to calculate budget_tokens based on the max_tokens.
-        # Ratio for efforts: low - 30%, medium - 60%, high - 80%. High leaves room for
-        # the answer; spending almost all of max_tokens on thinking returns empty content.
-        # The caller raises the result to the 1,024 token minimum.
-        if reasoning_effort == "low":
-            return int(max_tokens * 0.3)
-        elif reasoning_effort == "medium":
-            return int(max_tokens * 0.6)
-        else:
-            return int(max_tokens * 0.8)
+    @staticmethod
+    def _calc_budget_tokens(max_tokens: int, reasoning_effort: str) -> int:
+        """The share of max_tokens for thinking; the caller raises it to the 1,024 token minimum."""
+        return int(max_tokens * BUDGET_RATIOS[reasoning_effort])
 
     def _convert_finish_reason(self, finish_reason: str | None) -> str | None:
         """
@@ -1046,9 +982,9 @@ class BedrockEmbeddingsModel(ABC):
         elif not value:
             raise HTTPException(status_code=400, detail="Input cannot be empty")
         elif isinstance(value[0], int):
-            texts = [ENCODER.decode(value)]
+            texts = [encoder().decode(value)]
         elif isinstance(value[0], list):
-            texts = [ENCODER.decode(tokens) for tokens in value]
+            texts = [encoder().decode(tokens) for tokens in value]
         else:
             texts = list(value)
 
@@ -1256,7 +1192,7 @@ class NovaEmbeddingsModel(BedrockEmbeddingsModel):
                 )
             all_embeddings.append(embeddings_list[0]["embedding"])
             # Nova doesn't return token counts in the response; approximate with cl100k_base
-            total_tokens += len(ENCODER.encode(text))
+            total_tokens += len(encoder().encode(text))
 
         return self._create_response(
             embeddings=all_embeddings,

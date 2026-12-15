@@ -3,7 +3,7 @@
 import pytest
 from fastapi import HTTPException
 
-from api.models import bedrock as bedrock_module
+from api.models import catalog
 from api.models.bedrock import BedrockModel
 from api.schema import ChatRequest, Usage
 
@@ -51,7 +51,7 @@ def test_temperature_kept_for_older_models(gateway, model_id):
 
 def test_sampling_params_dropped_for_application_profile(gateway, monkeypatch):
     arn = "arn:aws:bedrock:ap-northeast-2:123456789012:application-inference-profile/abc"
-    monkeypatch.setitem(bedrock_module.profile_models, arn, "anthropic.claude-opus-5-5")
+    monkeypatch.setitem(catalog.profile_models, arn, "anthropic.claude-opus-5-5")
     args = build(gateway, model=arn, max_tokens=100, temperature=0.5)
     assert "temperature" not in args["inferenceConfig"]
 
@@ -131,6 +131,34 @@ def test_budget_thinking_drops_sampling_and_forced_tool_choice(gateway, model_id
     )
     assert args["inferenceConfig"] == {"maxTokens": 4000}
     assert args["toolConfig"]["toolChoice"] == {"auto": {}}
+
+
+@pytest.mark.parametrize(
+    "model_id,effort,fields",
+    [
+        # Effort levels beyond low/medium/high are passed on for Bedrock to accept or reject.
+        (NEW_CLAUDE[0], "max", {"thinking": {"type": "adaptive"}, "output_config": {"effort": "max"}}),
+        ("global.openai.gpt-6.2-sol", "xhigh", {"reasoning_config": "xhigh"}),
+    ],
+)
+def test_reasoning_effort_levels_are_passed_on(gateway, model_id, effort, fields):
+    args = build(gateway, model=model_id, max_tokens=2000, reasoning_effort=effort)
+    assert args["additionalModelRequestFields"] == fields
+
+
+def test_adaptive_thinking_also_turns_a_forced_tool_choice_into_auto(gateway):
+    # Haiku 5.5 accepts a forced tool choice, but not while thinking.
+    tools = [{"type": "function", "function": {"name": "get_time"}}]
+    model = "global.anthropic.claude-haiku-5-5"
+    assert build(gateway, model=model, tools=tools, tool_choice="required")["toolConfig"]["toolChoice"] == {"any": {}}
+    args = build(gateway, model=model, tools=tools, tool_choice="required", reasoning_effort="low")
+    assert args["toolConfig"]["toolChoice"] == {"auto": {}}
+
+
+def test_budgeted_thinking_takes_only_low_medium_or_high(gateway):
+    with pytest.raises(HTTPException) as error:
+        build(gateway, model=OLDER_CLAUDE[1], max_tokens=4000, reasoning_effort="max")
+    assert error.value.status_code == 400
 
 
 def test_thinking_through_extra_body_also_drops_temperature(gateway):

@@ -17,6 +17,7 @@ ADAPTIVE, BUDGET, NO_THINKING = Thinking.ADAPTIVE, Thinking.BUDGET, Thinking.NON
     [
         ("anthropic.claude-opus-5-5", NONE, ADAPTIVE, False, False, True),
         ("anthropic.claude-sonnet-5-5", NONE, ADAPTIVE, False, False, True),
+        # Converse, 2026-12: no temperature or prefill, adaptive thinking only, forced tool choice works.
         ("anthropic.claude-haiku-5-5", NONE, ADAPTIVE, False, True, True),
         ("anthropic.claude-opus-5", NONE, ADAPTIVE, False, True, True),
         ("anthropic.claude-sonnet-5", NONE, ADAPTIVE, False, True, True),
@@ -65,10 +66,12 @@ def test_date_suffix_is_not_read_as_a_minor_version():
         ("deepseek.v3-v1:0", ModelRules(thinking=Thinking.EFFORT_STRING)),
         ("meta.llama3-1-70b-instruct-v1:0", ModelRules(tool_choice=False)),
         ("openai.gpt-oss-120b-1:0", ModelRules()),
-        # Converse, 2026-11: reject temperature and topP ("doesn't support the temperature field");
+        # Converse, 2026-11/12: reject temperature and topP ("doesn't support the temperature field");
         # reasoning_config "low"/"high" changes the reasoning length; GPT-6 rejects reasoning_effort.
+        # Cache points: GPT-6 and later write and read them; GPT-5.4 and Grok reject them.
         ("openai.gpt-5.4", ModelRules(sampling=NONE, thinking=Thinking.EFFORT_STRING)),
-        ("openai.gpt-6.1-sol", ModelRules(sampling=NONE, thinking=Thinking.EFFORT_STRING)),
+        ("openai.gpt-6.1-sol", ModelRules(sampling=NONE, thinking=Thinking.EFFORT_STRING, prompt_caching=True)),
+        ("openai.gpt-6.2-sol", ModelRules(sampling=NONE, thinking=Thinking.EFFORT_STRING, prompt_caching=True)),
         ("xai.grok-4.7", ModelRules(sampling=NONE, thinking=Thinking.EFFORT_STRING)),
         ("moonshotai.kimi-k3.1", ModelRules(sampling=NONE)),
         ("anthropic.claude-instant-v1", ModelRules()),
