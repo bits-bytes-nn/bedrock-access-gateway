@@ -4,11 +4,6 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
 
 ## Unreleased
 
-### Added
-- `GET /api/v1/billing/bedrock`: the period's Bedrock charges in the gateway's Region from Cost Explorer (fixed
-  filter, optional own-role cost tag), for a client's usage ledger without AWS credentials; the Lambda role gets
-  `ce:GetCostAndUsage` and `BILLING_TAG`.
-
 ### Security
 - Lambda template: API Gateway routes only `/v1/*` to the function; other paths (scanners on the stage root,
   FastAPI's `/docs`) get API Gateway's 403 without invoking it. The role writes only to the function's log group
@@ -33,6 +28,16 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
   repository with immutable tags rejects on the second push.
 
 ### Added
+- `GET /api/v1/billing/bedrock`: the period's Bedrock charges in the gateway's Region from Cost Explorer (fixed
+  filter, optional own-role cost tag in `BILLING_TAG`), for a client's usage ledger without AWS credentials. Both
+  templates grant `ce:GetCostAndUsage`. Answers are kept for an hour per instance (USD 0.01 per Cost Explorer
+  request); failures name the Cost Explorer error code and are logged, throttling returns 429.
+- A model name without its provider (`gpt-5.5`, `claude-opus-5-5`) that Bedrock rejects is resolved from the model
+  list (global profile, then a geographic profile, then the foundation model) and called with the listed id.
+- Model rules: GPT-6 and later get cache points (checked on Bedrock: GPT-6, 6.1 and 6.2 write and read them,
+  GPT-5.4 and Grok reject them); Claude Haiku 5.5 checked against the existing Claude 5 rules.
+- Tests: template settings and routes against the code, Cost Explorer filter, limits and failures; the test
+  suite runs without AWS credentials and fails any real AWS call.
 - Per-call token metrics (`ENABLE_TOKEN_METRICS`, stack parameter `EnableTokenMetrics`, default `false`): one
   CloudWatch embedded metric format line on stdout after each chat completion (streaming or not) and embeddings
   call, with `InputTokens`, `OutputTokens`, `CacheReadTokens` and `CacheWriteTokens` by `Model` and in total, in
@@ -76,6 +81,19 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
 - `requirements-dev.txt`, pytest configuration and a CI workflow (ruff and pytest).
 
 ### Changed
+- **Breaking:** OpenAI model names are no longer replaced. `gpt-*` used to become `DEFAULT_MODEL` (a Claude model)
+  and `text-embedding-*` `DEFAULT_EMBEDDING_MODEL`; GPT names now reach the GPT models on Bedrock (through the
+  Bedrock Runtime Converse API) or fail with 400, and OpenAI embedding names return 400. `model` is required.
+- `reasoning_effort` accepts any level and passes it on to models that take an effort (`max`, `xhigh`); budgeted
+  Claude thinking still takes `low`, `medium` or `high`. A forced tool choice falls back to `auto` while adaptive
+  thinking is on too (Opus 4.7 and 4.8, Claude 5 Haiku), not only with budgeted thinking.
+- Model listing uses its own short timeouts (5 s connect, 15 s read, 2 attempts) instead of those of model calls
+  (550 s read), and `GET /models` refreshes the list at most once a minute instead of on every call. A failed
+  first listing returns 503 (for 10 s without listing again) instead of a list with only the default model.
+- The tiktoken encoding is loaded on first use instead of at startup. Settings (`API_KEY*`, `BILLING_*`) are read
+  and checked in `api/setting.py`; a malformed `BILLING_TAG` stops the application at startup.
+- `scripts/deploy-lambda.sh --preview` prints the `IMAGE_URI` command that deploys the reviewed image, and a failed
+  smoke test prints the full rollback command, with the stack and repository names.
 - Errors use the OpenAI format `{"error": {"message", "type", "code"}}` instead of `{"detail"}`, also for errors
   inside a stream, so OpenAI SDKs raise the matching error class with the message.
 - The model list is loaded on first use (`GET /models`, an image, an application inference profile) instead of
@@ -123,6 +141,8 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
 - Tool result text is passed through unchanged instead of being re-indented.
 
 ### Removed
+- `DEFAULT_MODEL`, `DEFAULT_EMBEDDING_MODEL` and the stack parameters `DefaultModelId` and `DefaultEmbeddingModelId`
+  (both templates).
 - `API_KEY_PARAM_NAME` (API key in SSM Parameter Store); use `API_KEY_SECRET_ARN`.
 - `docs/Usage_CN.md`, which documented removed fields and retired models.
 - `api/models/base.py`, abstract classes with a single implementation.

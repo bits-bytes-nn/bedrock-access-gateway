@@ -31,8 +31,9 @@ data: {"error": {"message": "...", "type": "rate_limit_error", "code": null}}
 ```
 
 Request errors (unknown model, invalid parameters) are detected before the stream starts and return a normal
-HTTP status. The gateway passes model ids to Bedrock as given, so an unknown or misspelled id comes back as
-Bedrock's `ValidationException`; `GET /models` lists the ids that work.
+HTTP status. The gateway passes model ids to Bedrock as given; when Bedrock rejects one, a name without its
+provider (`gpt-5.5`) is looked up in the model list and the call is made again with the listed id. An id that
+matches nothing comes back as Bedrock's `ValidationException`; `GET /models` lists the ids that work.
 
 | Status | Cause |
 |---|---|
@@ -42,8 +43,8 @@ Bedrock's `ValidationException`; `GET /models` lists the ids that work.
 | `403` | Bedrock denied access to the model. The message is generic; the full error, including the role, is in the logs |
 | `404` | Unknown model id in `GET /models/{id}`, or a Bedrock `ResourceNotFoundException` |
 | `413` | A remote image is larger than `IMAGE_URL_MAX_SIZE_MB` |
-| `429` | Bedrock throttling or quota exceeded, or the API Gateway stage limit (`{"message":"Too Many Requests"}`) |
-| `502` / `503` / `504` | Bedrock model error, model or service unavailable, or model timeout |
+| `429` | Bedrock throttling or quota exceeded, Cost Explorer throttling (`GET /billing/bedrock`), or the API Gateway stage limit (`{"message":"Too Many Requests"}`) |
+| `502` / `503` / `504` | Bedrock model error, model or service unavailable, or model timeout. `502 Cost Explorer: <code>` is a failed billing query (for example `AccessDeniedException` without `ce:GetCostAndUsage`); `503 The model list is unavailable` means listing the models failed before any list was loaded |
 | `500` | Unexpected error; see the logs |
 
 ## Common issues
@@ -68,6 +69,12 @@ an inference profile; use the profile id (`global.anthropic.claude-opus-5-5`, `g
 rather than the foundation model id. With `ENABLE_CROSS_REGION_INFERENCE` or
 `ENABLE_APPLICATION_INFERENCE_PROFILES` set to `false`, the gateway itself rejects ids that are not in that
 list (`Unsupported model ...`).
+
+### `GET /billing/bedrock` returns 0 with `tagged=true`
+
+Cost Explorer filters by the cost allocation tag only after it is activated in the Billing console (Cost allocation
+tags), and from then on; earlier charges carry no tag. Compare with the untagged answer, which counts all Bedrock
+use in the Region. Answers are kept for an hour per instance.
 
 ### Access denied (403)
 

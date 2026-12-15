@@ -18,7 +18,7 @@ OpenAI-compatible RESTful APIs for Amazon Bedrock
 Amazon Bedrock offers a wide range of foundation models (such as Anthropic Claude, OpenAI GPT, Amazon Nova, Kimi, GLM
 and many more) and a broad set of capabilities for you to build generative AI applications. Check the [Amazon Bedrock](https://aws.amazon.com/bedrock) landing page for additional information.
 
-Sometimes, you might have applications developed using OpenAI APIs or SDKs, and you want to experiment with Amazon Bedrock without modifying your codebase. Or you may simply wish to evaluate the capabilities of these foundation models in tools like AutoGen etc. Well, this repository allows you to access Amazon Bedrock models seamlessly through OpenAI APIs and SDKs, enabling you to test these models without code changes.
+This gateway serves Amazon Bedrock models through the OpenAI Chat Completions, Embeddings and Models APIs, so applications and tools built on the OpenAI SDKs can use them without code changes. Every chat completion, OpenAI GPT models on Bedrock included, is a Bedrock Runtime Converse call.
 
 **Features:**
 
@@ -29,10 +29,11 @@ Sometimes, you might have applications developed using OpenAI APIs or SDKs, and 
 - [x] Support Embedding API
 - [x] Support Multimodal API
 - [x] Support Cross-Region Inference
-- [x] Support Application Inference Profiles (**new**)
-- [x] Support Reasoning (**new**)
-- [x] Support Interleaved thinking (**new**)
-- [x] Support Prompt Caching (**new**)
+- [x] Support Application Inference Profiles
+- [x] Support Reasoning
+- [x] Support Interleaved thinking
+- [x] Support Prompt Caching
+- [x] Bedrock charges for the gateway's own usage (`GET /billing/bedrock`)
 
 Please check [Usage Guide](./docs/Usage.md) for more details about how to use the new APIs.
 
@@ -132,8 +133,6 @@ After creation, you'll see your secret in the Secrets Manager console. Make note
    - **Stack name**: Enter a stack name (e.g., "BedrockProxyAPI")
    - **ApiKeySecretArn**: Enter the full secret ARN from Step 1, including its 6-character suffix
    - **ContainerImageUri**: Enter the ECR image URI from Step 2 output
-   - **DefaultModelId**: (Optional) Model used for OpenAI model names such as `gpt-4o` (default `global.anthropic.claude-opus-5-5`)
-   - **DefaultEmbeddingModelId**: (Optional) Model used for OpenAI embedding model names such as `text-embedding-3-small` (default `amazon.titan-embed-text-v2:0`)
    - **EnablePromptCaching**: (Optional) Add cache points for models that support prompt caching
    - **PromptCacheTtl**: (Optional) `5m` (default) or `1h` cache points on Claude 4.5 and later
    - **EnableImageUrlFetch**, **ImageUrlAllowedHosts**: (Optional) Controls for remote image URLs, see the [Security Guide](./docs/Security.md)
@@ -193,9 +192,6 @@ Now, you can try out the proxy APIs. Let's say you want to test Claude Opus 5.5 
 ```bash
 export OPENAI_API_KEY=<API key>
 export OPENAI_BASE_URL=<API base url>
-# For older versions
-# https://github.com/openai/openai-python/issues/624
-export OPENAI_API_BASE=<API base url>
 ```
 
 ```bash
@@ -364,8 +360,12 @@ Amazon Bedrock charges in the gateway's Region from Cost Explorer (`amount_usd`;
 days), so a client that keeps its own usage ledger can check it against the bill without AWS credentials. The filter
 is fixed by the gateway: its Region, the services in `BILLING_SERVICES` (default `Amazon Bedrock Service,Amazon
 Bedrock`), and with `tagged=true` the cost allocation tag on its own role (`BILLING_TAG`, set by the Lambda template
-as `iamPrincipal/<CostTagKey>=<CostTagValue>`, the IAM principal tag's name in Cost Explorer; activate it in Billing first). The role gets `ce:GetCostAndUsage` (Cost
-Explorer has no resource-level permissions). Cost Explorer charges $0.01 per request.
+as `iamPrincipal/<CostTagKey>=<CostTagValue>`, the IAM principal tag's name in Cost Explorer). Activate the tag in
+Billing first: until then `tagged=true` returns `0`. The role gets `ce:GetCostAndUsage`, which Cost Explorer does not
+scope to resources, so it can read the account's costs; the gateway only ever asks for the filter above. Cost Explorer
+charges USD 0.01 per request and updates a few times a day, so each instance keeps an answer for an hour. A Cost
+Explorer failure returns 502 (429 when Cost Explorer throttles) with its error code, for example
+`Cost Explorer: AccessDeniedException`. The current month is an estimate until AWS finalizes the bill.
 
 ### Token metrics and alarm
 
@@ -389,9 +389,9 @@ Metrics, all `Count`, in the namespace `TOKEN_METRICS_NAMESPACE` (default `Bedro
 | `CacheWriteTokens` | `cacheWriteInputTokens` |
 
 Each is published with the dimension `Model` and without dimensions; the dimensionless metric is the total for
-all models. `Model` is the model id the request named after the gateway's substitutions (`gpt-*` becomes
-`DEFAULT_MODEL`): it is checked against the model list before Bedrock is called, so arbitrary client input never
-becomes a dimension, and it keeps inference profiles apart (`global.` and regional profiles are priced
+all models. `Model` is the model or profile id Bedrock served the call with (a resolved name, see
+[Which models are supported?](#which-models-are-supported)); a line is written only after Bedrock accepted the call,
+so arbitrary client input never becomes a dimension. It keeps inference profiles apart (`global.` and regional profiles are priced
 differently). Embeddings report `InputTokens` only; Nova embeddings counts are estimated with `cl100k_base`. The
 line holds the model id and the counts only, no prompt, response, API key or client detail. A stream the client
 abandons before Bedrock's final usage event records nothing for that call.
@@ -465,13 +465,20 @@ counts.
 
 ### Which regions are supported?
 
-Generally speaking, all regions that Amazon Bedrock supports will also be supported, if not, please raise an issue in Github.
+All Regions where Amazon Bedrock and the Converse API are available.
 
 Note that not all models are available in those regions.
 
 ### Which models are supported?
 
-You can use the [Models API](./docs/Usage.md#models-api) to get/refresh a list of supported models in the current region.
+`GET /models` lists the foundation models and inference profiles available in the Region (see the
+[Models API](./docs/Usage.md#models-api)); a chat request may name any of them. A name without its provider, such as
+`gpt-5.5` for `openai.gpt-5.5` or `claude-opus-5-5`, is resolved from that list when Bedrock rejects it: to the
+`global.` profile if there is one, else a geographic profile, else the foundation model. The response's `model` shows
+the id used. A name that matches nothing returns a 400 (Bedrock's `The provided model identifier is invalid`, or the gateway's
+`Unsupported model` when a profile type is disabled); the gateway does not substitute another model. With an image,
+the name is resolved before the call, since the image check needs the listed id. Embeddings take Bedrock embedding model ids only, see the
+[Usage Guide](./docs/Usage.md#embedding-api).
 
 ### Can I run this locally
 
@@ -488,10 +495,6 @@ The API base url should look like `http://localhost:8080/api/v1`. See [Configura
 Compared with direct AWS SDK calls, the proxy architecture will add some latency. The default API Gateway + Lambda deployment provides good streaming performance with Lambda response streaming.
 
 For lowest latency on streaming responses, consider the ALB + Fargate deployment option which eliminates cold starts and provides consistent performance.
-
-### Any plan to support SageMaker models?
-
-Currently, there is no plan to support SageMaker models. This may change provided there's a demand from customers.
 
 ### Any plan to support Bedrock custom models?
 
@@ -566,7 +569,7 @@ aws cloudformation deploy --region <region> --stack-name AccountGuardrails \
 
 ## Configuration
 
-The application reads these environment variables. The Lambda template sets them from its parameters.
+The application reads these environment variables. The templates set most of them from their parameters.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -574,8 +577,6 @@ The application reads these environment variables. The Lambda template sets them
 | `API_KEY` | | The API key itself, for local runs |
 | `AWS_REGION` | `us-west-2` | Region used for Bedrock calls |
 | `API_ROUTE_PREFIX` | `/api/v1` | Path prefix of the API routes |
-| `DEFAULT_MODEL` | `global.anthropic.claude-opus-5-5` | Model used for OpenAI model names (`gpt-*`) |
-| `DEFAULT_EMBEDDING_MODEL` | `amazon.titan-embed-text-v2:0` | Model used for OpenAI embedding model names (`text-embedding-*`) |
 | `ENABLE_CROSS_REGION_INFERENCE` | `true` | List system-defined inference profiles as models; `false` also rejects them in requests |
 | `ENABLE_APPLICATION_INFERENCE_PROFILES` | `true` | List application inference profiles as models; `false` also rejects them in requests |
 | `ENABLE_PROMPT_CACHING` | `false` | Add cache points for models that support prompt caching |
@@ -586,6 +587,8 @@ The application reads these environment variables. The Lambda template sets them
 | `ALLOWED_ORIGINS` | `*` | Comma-separated CORS origins; empty allows none. Both templates set it from `AllowedOrigins` (default `*`). |
 | `ENABLE_TOKEN_METRICS` | `false` | Write per-call token counts as CloudWatch EMF lines to stdout, see [Token metrics and alarm](#token-metrics-and-alarm) |
 | `TOKEN_METRICS_NAMESPACE` | `BedrockAccessGateway` | CloudWatch namespace of the token metrics |
+| `BILLING_SERVICES` | `Amazon Bedrock Service,Amazon Bedrock` | Cost Explorer services counted by `GET /billing/bedrock` |
+| `BILLING_TAG` | | Cost allocation tag (`key=value`) on the gateway's role for `tagged=true`; the Lambda template sets it from `CostTagKey`/`CostTagValue` |
 | `DEBUG` | `false` | Log requests and responses, including prompts. Do not enable with sensitive data. |
 
 Boolean settings accept `true`/`false` (also `1`/`0`, `yes`/`no`, `on`/`off`); any other value stops the application at startup.

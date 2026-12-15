@@ -20,7 +20,7 @@ export OPENAI_BASE_URL=<API base url>
 
 You can use this API to get a list of supported model IDs.
 
-Also, you can use this API to refresh the model list if new models are added to Amazon Bedrock.
+The list is refreshed at most once a minute, so a model enabled in Amazon Bedrock shows up without a restart.
 
 
 **Example Request**
@@ -52,9 +52,11 @@ curl -s $OPENAI_BASE_URL/models -H "Authorization: Bearer $OPENAI_API_KEY" | jq 
 
 ## Chat Completions API
 
-### Basic Example with Claude Sonnet 4.5
+### Basic Example
 
-Claude Sonnet 4.5 is Anthropic's most intelligent model, excelling at coding, complex reasoning, and agent-based tasks. It's available via global cross-region inference profiles.
+Any id from `GET /models` works as `model`; this example uses the global cross-Region inference profile of Claude
+Sonnet 4.5. OpenAI GPT models on Bedrock are called the same way (`global.openai.gpt-6.2-sol`), through the Bedrock
+Runtime Converse API like every other model.
 
 **Example Request**
 
@@ -100,7 +102,7 @@ print(completion.choices[0].message.content)
 2. If you are using OpenAI embedding models for encoded integers (such as with LangChain), this solution will attempt to decode the integers using `tiktoken` to retrieve the original text. However, there is no guarantee that the decoded text will be accurate.
 3. If you are using OpenAI embedding models for long texts, you should verify the maximum number of tokens supported for Bedrock models, e.g. for optimal performance, Bedrock recommends limiting the text length to less than 512 tokens.
 4. `dimensions` is supported for Titan Text Embeddings V2 (256, 512, 1024), Cohere Embed v4 (256, 512, 1024, 1536) and Nova embeddings; other models return `400` when it is set. Inference profile IDs such as `global.cohere.embed-v4:0` are accepted, which is required in Regions where a model is only served through a profile.
-5. Supported models: Amazon Titan Text Embeddings V1 and V2, Cohere Embed English/Multilingual v3 and v4, and Amazon Nova multimodal embeddings (text input only, default 3072 dimensions; 256, 384, 1024 or 3072). Availability differs by Region. OpenAI model names such as `text-embedding-3-small` use the `DEFAULT_EMBEDDING_MODEL` (Titan V2 by default). Cohere models embed inputs as `search_document`.
+5. Supported models: Amazon Titan Text Embeddings V1 and V2, Cohere Embed English/Multilingual v3 and v4, and Amazon Nova multimodal embeddings (text input only, default 3072 dimensions; 256, 384, 1024 or 3072). Availability differs by Region. OpenAI model names such as `text-embedding-3-small` return `400`: no Bedrock model produces the same vectors, so the gateway does not pick one. Cohere models embed inputs as `search_document`.
 
 
 **Example Request**
@@ -111,7 +113,7 @@ curl $OPENAI_BASE_URL/embeddings \
 -H "Content-Type: application/json" \
 -d '{
     "input": "The food was delicious and the waiter...",
-    "model": "text-embedding-ada-002",
+    "model": "amazon.titan-embed-text-v2:0",
     "encoding_format": "float"
   }'
 ```
@@ -135,10 +137,10 @@ curl $OPENAI_BASE_URL/embeddings \
             "index": 0
         }
     ],
-    "model": "cohere.embed-multilingual-v3",
+    "model": "amazon.titan-embed-text-v2:0",
     "usage": {
-        "prompt_tokens": 0,
-        "total_tokens": 0
+        "prompt_tokens": 12,
+        "total_tokens": 12
     }
 }
 ```
@@ -151,7 +153,7 @@ from openai import OpenAI
 client = OpenAI()
 
 
-def get_embedding(text, model="text-embedding-3-small"):
+def get_embedding(text, model="amazon.titan-embed-text-v2:0"):
     text = text.replace("\n", " ")
     return client.embeddings.create(input=[text], model=model).data[0].embedding
 
@@ -167,7 +169,7 @@ Or LangChain
 from langchain_openai import OpenAIEmbeddings
 
 embeddings = OpenAIEmbeddings(
-    model="text-embedding-3-large",
+    model="amazon.titan-embed-text-v2:0",
 )
 text = "This is a test document."
 query_result = embeddings.embed_query(text)
@@ -191,7 +193,7 @@ curl $OPENAI_BASE_URL/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $OPENAI_API_KEY" \
   -d '{
-    "model": "gpt-3.5-turbo",
+    "model": "global.anthropic.claude-opus-5-5",
     "messages": [
         {
             "role": "user",
@@ -220,7 +222,7 @@ curl $OPENAI_BASE_URL/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $OPENAI_API_KEY" \
   -d '{
-    "model": "gpt-3.5-turbo",
+    "model": "global.anthropic.claude-opus-5-5",
     "messages": [
         {
             "role": "user",
@@ -245,7 +247,7 @@ curl $OPENAI_BASE_URL/chat/completions \
 
 ```json
 {
-    "id": "msg_01BY3wcz41x7XrKhxY3VzWke",
+    "id": "chatcmpl-1a2b3c4d",
     "created": 1712543069,
     "model": "global.anthropic.claude-opus-5-5",
     "system_fingerprint": "fp",
@@ -282,7 +284,7 @@ curl $OPENAI_BASE_URL/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $OPENAI_API_KEY" \
   -d '{
-    "model": "gpt-3.5-turbo",
+    "model": "global.anthropic.claude-opus-5-5",
     "messages": [
         {
             "role": "user",
@@ -416,14 +418,16 @@ passed to Bedrock, because several models reject the field.
 
 ## Reasoning
 
-Pass `reasoning_effort` (`low`, `medium` or `high`) to turn on reasoning for models that support it. How the
-gateway expresses it depends on the model family:
+Pass `reasoning_effort` to turn on reasoning for models that support it. Models that take an effort level get the
+value as given (for example `max` for Claude adaptive thinking, `xhigh` for GPT), and Bedrock rejects a level the
+model does not know; budgeted Claude thinking takes `low`, `medium` or `high`. How the gateway expresses it depends
+on the model family:
 
 | Models | What `reasoning_effort` becomes | Notes |
 |---|---|---|
-| Claude Opus 4.7, Opus 4.8 and Claude 5.x | Adaptive thinking: `thinking.type: adaptive` with `output_config.effort` | `max_tokens` is not required. These models reject `temperature` and `top_p`, so both are dropped. |
+| Claude Opus 4.7, Opus 4.8 and Claude 5.x | Adaptive thinking: `thinking.type: adaptive` with `output_config.effort` | `max_tokens` is not required. These models reject `temperature` and `top_p`, so both are dropped. While thinking, a forced tool choice falls back to `auto`. |
 | Claude 3.7 Sonnet to Claude Opus 4.6 | Extended thinking with `budget_tokens` of 30% (low), 60% (medium) or 80% (high) of `max_tokens`, at least 1,024 | `max_tokens` (or `max_completion_tokens`) is required and must be above 1,024. While thinking, `temperature` and `top_p` are dropped and a forced tool choice falls back to `auto`, which Bedrock requires. |
-| DeepSeek V3, OpenAI GPT-5 and later, xAI Grok | `reasoning_config` set to the effort string | GPT-5 and later, Grok and Kimi reject `temperature` and `top_p`, so both are dropped. |
+| DeepSeek V3, OpenAI GPT-5 and later, xAI Grok | `reasoning_config` set to the effort string | GPT-5 and later, Grok and Kimi reject `temperature` and `top_p`, so both are dropped. GPT-6 and later take cache points (prompt caching); GPT-5, Grok and Kimi reject them. |
 | DeepSeek R1, Kimi, GLM | Ignored; these models reason on their own | |
 | Claude 3.5 and earlier | Ignored; no extended thinking | |
 
@@ -559,7 +563,7 @@ curl $OPENAI_BASE_URL/chat/completions \
 "max_tokens": 2048,
 "messages": [{
 "role": "user",
-"content": "有一天，一个女孩参加数学考试只得了 38 分。她心里对父亲的惩罚充满恐惧，于是偷偷把分数改成了 88 分。她的父亲看到试卷后，怒发冲冠，狠狠地给了她一巴掌，怒吼道：“你这 8 怎么一半是绿的一半是红的，你以为我是傻子吗？”女孩被打后，委屈地哭了起来，什么也没说。过了一会儿，父亲突然崩溃了。请问这位父亲为什么过一会崩溃了？"
+"content": "A train leaves at 3:40 pm and the trip takes 2 hours 35 minutes. A connecting bus leaves 20 minutes after the train arrives. When does the bus leave, and how did you work it out?"
 }],
 "extra_body": {
 "anthropic_beta": ["interleaved-thinking-2025-05-14"],
@@ -600,7 +604,7 @@ curl $OPENAI_BASE_URL/chat/completions \
 "max_tokens": 2048,
 "messages": [{
 "role": "user",
-"content": "有一天，一个女孩参加数学考试只得了 38 分。她心里对父亲的惩罚充满恐惧，于是偷偷把分数改成了 88 分。她的父亲看到试卷后，怒发冲冠，狠狠地给了她一巴掌，怒吼道：“你这 8 怎么一半是绿的一半是红的，你以为我是傻子吗？”女孩被打后，委屈地哭了起来，什么也没说。过了一会儿，父亲突然崩溃了。请问这位父亲为什么过一会崩溃了？"
+"content": "A train leaves at 3:40 pm and the trip takes 2 hours 35 minutes. A connecting bus leaves 20 minutes after the train arrives. When does the bus leave, and how did you work it out?"
 }],
 "stream": true,
 "extra_body": {

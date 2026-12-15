@@ -97,9 +97,10 @@ In addition:
 - **Scope the task role.** This is the control that limits the damage if the credential endpoint is ever
   reached. The Lambda template grants the role only `bedrock:InvokeModel`,
   `bedrock:InvokeModelWithResponseStream`, `bedrock:ListFoundationModels`,
-  `bedrock:ListInferenceProfiles` and `secretsmanager:GetSecretValue` on the API key secret (plus writing to
-  its own log group). Keep it that narrow; credentials obtained through any future SSRF-style issue then grant
-  nothing beyond model invocation.
+  `bedrock:ListInferenceProfiles`, `secretsmanager:GetSecretValue` on the API key secret, writing to its own log
+  group, and `ce:GetCostAndUsage` for `GET /billing/bedrock` (both templates). Cost Explorer does not scope that
+  action to resources, so credentials obtained through any future SSRF-style issue could also read the account's
+  cost data; remove the statement if no client uses the endpoint. Keep the role otherwise that narrow.
 - **Restrict egress** to limit which VPC-internal services and internet hosts the task can reach. Note
   the limit of this control: security groups do **not** filter link-local traffic, so an egress rule
   cannot protect the container credential endpoint at `169.254.170.2` or the EC2 instance metadata
