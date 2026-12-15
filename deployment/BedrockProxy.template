@@ -8,14 +8,6 @@ Parameters:
   ContainerImageUri:
     Type: String
     Description: The ECR image URI for the Lambda function. Use a digest (repo@sha256:...) or a unique tag; an unchanged URI does not redeploy the function.
-  DefaultModelId:
-    Type: String
-    Default: global.anthropic.claude-opus-5-5
-    Description: The default model ID, please make sure the model ID is supported in the current region
-  DefaultEmbeddingModelId:
-    Type: String
-    Default: amazon.titan-embed-text-v2:0
-    Description: The embedding model used for OpenAI embedding model names (text-embedding-*), please make sure it is supported in the current region
   LogRetentionInDays:
     Type: Number
     Default: 90
@@ -198,8 +190,9 @@ Resources:
               - secretsmanager:GetSecretValue
             Effect: Allow
             Resource: !Ref ApiKeySecretArn
-          # GET /billing/bedrock: the month's Bedrock charges for a client's usage ledger. Cost
-          # Explorer has no resource-level permissions; the filter is fixed in the code.
+          # GET /billing/bedrock: the period's Bedrock charges for a client's usage ledger. Cost
+          # Explorer has no resource-level permissions for GetCostAndUsage, so the role can read
+          # the account's costs; the filter the gateway asks for is fixed in the code.
           - Action:
               - ce:GetCostAndUsage
             Effect: Allow
@@ -243,8 +236,6 @@ Resources:
           API_KEY_SECRET_ARN: !Ref ApiKeySecretArn
           # Cost Explorer names a tag on the calling IAM role "iamPrincipal/<key>" (IAM principal cost allocation).
           BILLING_TAG: !If [HasCostTag, !Sub "iamPrincipal/${CostTagKey}=${CostTagValue}", ""]
-          DEFAULT_MODEL: !Ref DefaultModelId
-          DEFAULT_EMBEDDING_MODEL: !Ref DefaultEmbeddingModelId
           ENABLE_CROSS_REGION_INFERENCE: "true"
           ENABLE_APPLICATION_INFERENCE_PROFILES: "true"
           ENABLE_PROMPT_CACHING: !Ref EnablePromptCaching

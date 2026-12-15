@@ -277,7 +277,9 @@ smoke_test() {
     if [[ "$status" != 401 || "$response" != *'"authentication_error"'* ]]; then
         echo "Smoke test failed: GET ${base_url}/models without a key returned ${status:-nothing}, not the application's 401." >&2
         if [[ "$running_uri" == *@sha256:* && "$running_uri" != "$image_uri" ]]; then
-            echo "To roll back the image (the template stays as deployed): AWS_REGION=${AWS_REGION} IMAGE_URI=${running_uri} $0" >&2
+            echo "To roll back the image (the template stays as deployed): AWS_REGION=${AWS_REGION}" \
+                "STACK_NAME=${stack_name} ECR_REPOSITORY=${repository} IMAGE_URI=${running_uri} $0" >&2
+            echo "To roll back the template too, run that from a checkout of the previous deployed commit." >&2
         fi
         exit 1
     fi
@@ -329,6 +331,7 @@ if [[ -n "${IMAGE_URI:-}" ]]; then
     fi
     require_committed "$template"
     image_uri="$IMAGE_URI"
+    echo "Account $(aws sts get-caller-identity --query Account --output text), Region ${AWS_REGION}, stack ${stack_name}, image ${image_uri}"
     read_running_image
     configure_repository
     tag_running_image
@@ -358,6 +361,9 @@ aws cloudformation deploy "${deploy_args[@]}"
 if [[ "$preview" == true ]]; then
     echo "Change set created but not executed. Review it in the CloudFormation console or with"
     echo "  aws cloudformation describe-change-set --region ${AWS_REGION} --stack-name ${stack_name} --change-set-name <name>"
+    # A new build gets a new digest (OS patches, build time), so deploy the reviewed image itself.
+    echo "To deploy the reviewed image:"
+    echo "  AWS_REGION=${AWS_REGION} STACK_NAME=${stack_name} IMAGE_URI=${image_uri} $0"
     exit 0
 fi
 

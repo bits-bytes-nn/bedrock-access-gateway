@@ -12,14 +12,6 @@ Parameters:
     Type: String
     Default: ""
     Description: ACM certificate ARN for an HTTPS listener on port 443, with HTTP redirected to HTTPS. Empty serves plain HTTP, which sends the API key unencrypted.
-  DefaultModelId:
-    Type: String
-    Default: global.anthropic.claude-opus-5-5
-    Description: The default model ID, please make sure the model ID is supported in the current region
-  DefaultEmbeddingModelId:
-    Type: String
-    Default: amazon.titan-embed-text-v2:0
-    Description: The embedding model used for OpenAI embedding model names (text-embedding-*), please make sure it is supported in the current region
   LogRetentionInDays:
     Type: Number
     Default: 90
@@ -258,6 +250,12 @@ Resources:
               # Profiles are invoked under this account's ARN, in any of their Regions.
               - !Sub "arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*"
               - !Sub "arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:application-inference-profile/*"
+          # GET /billing/bedrock (untagged; this template sets no BILLING_TAG). Cost Explorer has
+          # no resource-level permissions for GetCostAndUsage; the filter is fixed in the code.
+          - Action:
+              - ce:GetCostAndUsage
+            Effect: Allow
+            Resource: "*"
         Version: "2012-10-17"
       PolicyName: ProxyTaskRoleDefaultPolicy933321B8
       Roles:
@@ -284,12 +282,6 @@ Resources:
         - Environment:
             - Name: DEBUG
               Value: "false"
-            - Name: DEFAULT_MODEL
-              Value:
-                Ref: DefaultModelId
-            - Name: DEFAULT_EMBEDDING_MODEL
-              Value:
-                Ref: DefaultEmbeddingModelId
             - Name: ENABLE_CROSS_REGION_INFERENCE
               Value: "true"
             - Name: ENABLE_APPLICATION_INFERENCE_PROFILES
