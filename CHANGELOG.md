@@ -108,7 +108,7 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
   which rejects unknown ids; the gateway checks the list only when `ENABLE_CROSS_REGION_INFERENCE` or
   `ENABLE_APPLICATION_INFERENCE_PROFILES` is `false`. A failed listing no longer rejects text requests for a
   minute (images and application profiles still need a listing).
-- OpenAI GPT-5 and later, xAI Grok and Moonshot Kimi no longer receive `temperature` and `top_p`, which they
+- OpenAI GPT-5 and later, xAI Grok, Moonshot Kimi and Amazon Ergo no longer receive `temperature` and `top_p`, which they
   reject; for GPT and Grok, `reasoning_effort` becomes `reasoning_config`.
 - Bedrock connect timeout 10 seconds instead of 60; unhandled errors also use the OpenAI error format.
 - Lambda template: access logs record the request path, response latency and integration status instead of

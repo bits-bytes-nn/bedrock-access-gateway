@@ -129,7 +129,7 @@ def rules_for(model_id: str) -> ModelRules:
             thinking=Thinking.EFFORT_STRING,
             prompt_caching=bool(gpt) and int(gpt.group(1)) >= 6,
         )
-    if "moonshotai.kimi" in model_id:
+    if "moonshotai.kimi" in model_id or "amazon.ergo" in model_id:
         return ModelRules(sampling=Sampling.NONE)
     if "meta.llama3-1-" in model_id:
         # Llama 3.1 rejects the toolChoice field.

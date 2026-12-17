@@ -87,7 +87,7 @@ use in the Region. Answers are kept for an hour per instance.
 
 Newer models reject some OpenAI parameters. The gateway adjusts requests for the models it knows (see
 [`src/api/models/model_rules.py`](../src/api/models/model_rules.py)): for example it drops `temperature` and
-`top_p` for Claude 5, OpenAI GPT-5 and later, Grok and Kimi models. If a model returns an error such as `` `temperature` is deprecated for this model``,
+`top_p` for Claude 5, OpenAI GPT-5 and later, Grok, Kimi and Amazon Ergo models. If a model returns an error such as `` `temperature` is deprecated for this model``,
 its family may need a rule; see [Supporting a new model family](../README.md#supporting-a-new-model-family).
 
 ### Errors inside a stream
