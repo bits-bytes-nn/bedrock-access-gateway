@@ -54,6 +54,9 @@ class ModelRules:
     prompt_caching: bool = False
     # Whether a cache point may ask for the one-hour TTL (Claude 4.5 and later).
     long_cache_ttl: bool = False
+    # Whether a cache point may directly follow a tool result. GPT and Nova reject it ("Cache
+    # point cannot be inserted after the preceding content block"), but accept one after text.
+    cache_point_after_tool_result: bool = True
 
 
 # Current naming: anthropic.claude-opus-4-5-20251101-v1:0, anthropic.claude-sonnet-5-5,
@@ -116,7 +119,7 @@ def rules_for(model_id: str) -> ModelRules:
         return ModelRules()
 
     if "amazon.nova" in model_id:
-        return ModelRules(prompt_caching=True)
+        return ModelRules(prompt_caching=True, cache_point_after_tool_result=False)
     if "deepseek.v3" in model_id or "deepseek.deepseek-v3" in model_id:
         return ModelRules(thinking=Thinking.EFFORT_STRING)
     gpt = _GPT_ID.search(model_id)
@@ -128,6 +131,7 @@ def rules_for(model_id: str) -> ModelRules:
             sampling=Sampling.NONE,
             thinking=Thinking.EFFORT_STRING,
             prompt_caching=bool(gpt) and int(gpt.group(1)) >= 6,
+            cache_point_after_tool_result=False,
         )
     if "moonshotai.kimi" in model_id or "amazon.ergo" in model_id:
         return ModelRules(sampling=Sampling.NONE)

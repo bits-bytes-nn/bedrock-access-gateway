@@ -516,7 +516,7 @@ class BedrockModel:
                     if isinstance(message.content, list)
                     else None
                 )
-                if point and marker:
+                if point and marker and self._rules(chat_request.model).cache_point_after_tool_result:
                     content.append(point(marker))
                 messages.append({"role": "user", "content": content})
         return self._merge_consecutive_roles(messages, chat_request)
@@ -581,7 +581,16 @@ class BedrockModel:
             )
 
         if merged and not self._client_cache_marks(chat_request) and self._cache_enabled(chat_request, "messages"):
-            last_user = next((message for message in reversed(merged) if message["role"] == "user"), None)
+            # Models that reject a point after a tool result cache up to the last user text instead.
+            after_tool_result = self._rules(chat_request.model).cache_point_after_tool_result
+            last_user = next(
+                (
+                    message
+                    for message in reversed(merged)
+                    if message["role"] == "user" and (after_tool_result or "toolResult" not in message["content"][-1])
+                ),
+                None,
+            )
             if last_user:
                 last_user["content"].append(self._cache_point(chat_request))
         return merged

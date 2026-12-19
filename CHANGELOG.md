@@ -148,6 +148,9 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
 - The Lambda role no longer has `secretsmanager:DescribeSecret`, and Bedrock ARNs use the stack partition.
 
 ### Fixed
+- OpenAI GPT-6 and Amazon Nova requests that end in a tool result no longer fail while prompt caching is on
+  ("Cache point cannot be inserted after the preceding content block"): their cache point goes after the last
+  user text instead, and a client mark on a tool result is not followed for them.
 - `<think>` blocks that end an earlier answer are removed from the history too, not only a leading one: a stream
   can end with further reasoning blocks after its text (before a tool call).
 - `reasoning_effort: "none"` turns Claude thinking off instead of failing (budgeted) or being sent as an effort

@@ -731,6 +731,51 @@ def test_cache_points_follow_settings_and_model_support(
     assert cache_points(sent_args(runtime)) == expected
 
 
+TOOL_TURN = [
+    {"role": "user", "content": "weather in Seoul?"},
+    {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "get_weather", "arguments": "{}"}}],
+    },
+    {"role": "tool", "tool_call_id": "call_1", "content": "Sunny"},
+]
+
+
+@pytest.mark.parametrize(
+    "model,point_after",
+    [
+        # Bedrock, 2026-12: GPT-6 and Nova reject a cache point right after a tool result.
+        ("global.openai.gpt-6.2-sol", "text"),
+        ("apac.amazon.nova-lite-v1:0", "text"),
+        ("global.anthropic.claude-haiku-5-5", "toolResult"),
+    ],
+)
+def test_cache_point_after_a_tool_result_only_where_the_model_takes_it(
+    client, runtime, monkeypatch, model, point_after
+):
+    monkeypatch.setattr(bedrock_module, "ENABLE_PROMPT_CACHING", True)
+    runtime.converse.return_value = converse_result([{"text": "ok"}])
+    assert chat(client, model=model, messages=TOOL_TURN).status_code == 200
+    messages = sent_args(runtime)["messages"]
+    marked = [m for m in messages if "cachePoint" in m["content"][-1]]
+    assert len(marked) == 1
+    assert point_after in marked[0]["content"][-2]
+
+
+def test_client_cache_mark_on_a_tool_result_is_dropped_where_the_model_rejects_it(client, runtime, monkeypatch):
+    monkeypatch.setattr(bedrock_module, "ENABLE_PROMPT_CACHING", True)
+    runtime.converse.return_value = converse_result([{"text": "ok"}])
+    marked_tool = {
+        "role": "tool",
+        "tool_call_id": "call_1",
+        "content": [{"type": "text", "text": "Sunny", "cache_control": {"type": "ephemeral"}}],
+    }
+    for model, expected in [("global.openai.gpt-6.2-sol", 0), ("global.anthropic.claude-haiku-5-5", 1)]:
+        assert chat(client, model=model, messages=[*TOOL_TURN[:2], marked_tool]).status_code == 200
+        assert cache_points(sent_args(runtime))[1] == expected
+
+
 # --- message conversion ------------------------------------------------------------
 
 

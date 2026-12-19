@@ -332,7 +332,8 @@ curl $OPENAI_BASE_URL/chat/completions \
 
 **Cache Options:**
 - `"prompt_caching": {"system": true}` - Cache system prompts
-- `"prompt_caching": {"messages": true}` - Cache user messages
+- `"prompt_caching": {"messages": true}` - Cache user messages: a point after the last user message, or for
+  OpenAI GPT and Amazon Nova, which reject a point right after a tool result, after the last user text
 - `"prompt_caching": {"system": true, "messages": true}` - Cache both
 - `"prompt_caching": {"ttl": "1h"}` - Keep this request's cache points for an hour (or `"5m"`), overriding
   `PROMPT_CACHE_TTL`. It does not turn caching on by itself, and a model without the one-hour TTL gets the default
@@ -344,7 +345,7 @@ curl $OPENAI_BASE_URL/chat/completions \
   so it pays off when a conversation pauses for more than five minutes
 - A client can mark the cache points itself with Anthropic-style `cache_control` on text parts, tool message
   parts and tools (OpenClaw's `cacheControlFormat: "anthropic"`). The gateway then puts a cache point right after
-  each marked part and adds none of its own; the marker's `ttl` overrides the TTL setting. Clients that re-send a
+  each marked part (except a tool result for GPT and Nova) and adds none of its own; the marker's `ttl` overrides the TTL setting. Clients that re-send a
   note at the end of every request should do this: a point on the last user message would move every call.
   Markers are followed only while caching is on (`ENABLE_PROMPT_CACHING` or the request's `prompt_caching`); a
   request with markers gets no automatic points, so mark the system prompt too. Send a mid-conversation note as a

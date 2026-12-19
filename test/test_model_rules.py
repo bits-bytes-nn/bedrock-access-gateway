@@ -62,17 +62,34 @@ def test_date_suffix_is_not_read_as_a_minor_version():
 @pytest.mark.parametrize(
     "model_id,expected",
     [
-        ("amazon.nova-pro-v1:0", ModelRules(prompt_caching=True)),
+        # Converse, 2026-12: Nova and GPT-6 reject a cache point right after a tool result.
+        ("amazon.nova-pro-v1:0", ModelRules(prompt_caching=True, cache_point_after_tool_result=False)),
         ("deepseek.v3-v1:0", ModelRules(thinking=Thinking.EFFORT_STRING)),
         ("meta.llama3-1-70b-instruct-v1:0", ModelRules(tool_choice=False)),
         ("openai.gpt-oss-120b-1:0", ModelRules()),
         # Converse, 2026-11/12: reject temperature and topP ("doesn't support the temperature field");
         # reasoning_config "low"/"high" changes the reasoning length; GPT-6 rejects reasoning_effort.
         # Cache points: GPT-6 and later write and read them; GPT-5.4 and Grok reject them.
-        ("openai.gpt-5.4", ModelRules(sampling=NONE, thinking=Thinking.EFFORT_STRING)),
-        ("openai.gpt-6.1-sol", ModelRules(sampling=NONE, thinking=Thinking.EFFORT_STRING, prompt_caching=True)),
-        ("openai.gpt-6.2-sol", ModelRules(sampling=NONE, thinking=Thinking.EFFORT_STRING, prompt_caching=True)),
-        ("xai.grok-4.7", ModelRules(sampling=NONE, thinking=Thinking.EFFORT_STRING)),
+        (
+            "openai.gpt-5.4",
+            ModelRules(sampling=NONE, thinking=Thinking.EFFORT_STRING, cache_point_after_tool_result=False),
+        ),
+        (
+            "openai.gpt-6.1-sol",
+            ModelRules(
+                sampling=NONE, thinking=Thinking.EFFORT_STRING, prompt_caching=True, cache_point_after_tool_result=False
+            ),
+        ),
+        (
+            "openai.gpt-6.2-sol",
+            ModelRules(
+                sampling=NONE, thinking=Thinking.EFFORT_STRING, prompt_caching=True, cache_point_after_tool_result=False
+            ),
+        ),
+        (
+            "xai.grok-4.7",
+            ModelRules(sampling=NONE, thinking=Thinking.EFFORT_STRING, cache_point_after_tool_result=False),
+        ),
         ("moonshotai.kimi-k3.1", ModelRules(sampling=NONE)),
         # Converse, 2026-12: "doesn't support the temperature field" (and topP). It rejects
         # stopSequences too; stop is passed on so the client sees Bedrock's 400, not a silent drop.
