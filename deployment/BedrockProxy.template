@@ -354,7 +354,7 @@ Resources:
           Endpoint: !Ref AlarmEmail
 
   # Replaces the default topic policy: the stack's alarms may publish, and publishing without
-  # TLS are denied.
+  # TLS is denied.
   AlarmTopicPolicy:
     Type: AWS::SNS::TopicPolicy
     Condition: HasAlarmEmail
