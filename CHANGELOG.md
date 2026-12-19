@@ -5,6 +5,10 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
 ## Unreleased
 
 ### Security
+- Lambda template: the alarm topic denies requests without TLS and lets only CloudWatch alarms of the stack's
+  account publish (`AlarmTopicPolicy`, replacing the default topic policy).
+- CI: gitleaks over the full history and actionlint on the workflows; pre-commit runs `detect-private-key` and
+  gitleaks too.
 - Lambda template: API Gateway routes only `/v1/*` to the function; other paths (scanners on the stage root,
   FastAPI's `/docs`) get API Gateway's 403 without invoking it. The role writes only to the function's log group
   instead of `AWSLambdaBasicExecutionRole` (any log group), and inference profile ARNs are limited to the
@@ -53,6 +57,8 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
   API Gateway error message (`EnableAccessLogs`, default `false`, recommended `true` once the account-level API
   Gateway CloudWatch Logs role exists; `AccessLogRetentionInDays`, default 30); a Throttles alarm when
   `AlarmEmail` is set.
+- CI runs weekly as well as on pushes, cancels superseded runs and limits each job's time; `.python-version`
+  pins Python 3.12 for local tools, as in the Lambda base image.
 - CI: a 93% coverage floor, `pip-audit`, report-only cfn-guard against the Guard Rules Registry Well-Architected
   rules, the Fargate image build and a `/health` smoke test of both images; actions pinned by commit. Weekly
   Dependabot updates for pip, Docker and GitHub Actions.

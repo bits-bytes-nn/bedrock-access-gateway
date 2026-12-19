@@ -353,6 +353,34 @@ Resources:
         - Protocol: email
           Endpoint: !Ref AlarmEmail
 
+  # Replaces the default topic policy: the stack's alarms may publish, and requests without
+  # TLS are denied.
+  AlarmTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Condition: HasAlarmEmail
+    Properties:
+      Topics: [!Ref AlarmTopic]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowCloudWatchAlarms
+            Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref AlarmTopic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: sns:*
+            Resource: !Ref AlarmTopic
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
   IdleAlarm:
     Type: AWS::CloudWatch::Alarm
     Condition: HasAlarmEmail

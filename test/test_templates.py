@@ -61,6 +61,17 @@ def test_the_lambda_routes_match_the_route_prefix():
     assert base_url.endswith(f"/api{prefix}")
 
 
+def test_the_alarm_topic_takes_only_tls_and_the_alarms():
+    resources = template("BedrockProxy.template")["Resources"]
+    policy = resources["AlarmTopicPolicy"]["Properties"]
+    assert policy["Topics"] == ["AlarmTopic"]
+    statements = {s["Sid"]: s for s in policy["PolicyDocument"]["Statement"]}
+    # Without the Allow, the replaced default policy would no longer let the alarms publish.
+    assert statements["AllowCloudWatchAlarms"]["Principal"] == {"Service": "cloudwatch.amazonaws.com"}
+    deny = statements["DenyInsecureTransport"]
+    assert deny["Effect"] == "Deny" and deny["Condition"] == {"Bool": {"aws:SecureTransport": "false"}}
+
+
 def test_the_deployment_is_renamed_when_the_routes_change():
     # CloudFormation does not redeploy an unchanged Deployment, so an edited Body would not be
     # published. The Deployment's logical id ends in the Body hash, so a new Body needs a new name.
