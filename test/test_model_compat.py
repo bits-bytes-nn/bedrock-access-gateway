@@ -260,6 +260,8 @@ def test_reasoning_effort_none_turns_claude_thinking_off(gateway, model_id):
 
 
 def test_reasoning_effort_none_is_passed_on_to_models_that_take_a_level(gateway):
+    # Bedrock, 2026-12: GPT-6.2 rejects "none" and "minimal" ("The provided request is not valid").
+    # Passing it on returns that 400; dropping it would reason at the default level instead.
     args = build(gateway, model="global.openai.gpt-6.2-sol", max_tokens=100, reasoning_effort="none")
     assert args["additionalModelRequestFields"] == {"reasoning_config": "none"}
 

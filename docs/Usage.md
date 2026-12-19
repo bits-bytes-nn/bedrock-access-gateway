@@ -420,8 +420,9 @@ passed to Bedrock, because several models reject the field.
 
 Pass `reasoning_effort` to turn on reasoning for models that support it. Models that take an effort level get the
 value as given (for example `max` for Claude adaptive thinking, `xhigh` for GPT), and Bedrock rejects a level the
-model does not know; budgeted Claude thinking takes `low`, `medium` or `high`. For Claude, `none` turns thinking off, as if
-the field were left out; other models get it as their level. How the gateway expresses it depends on the model family:
+model does not know; budgeted Claude thinking takes `low`, `medium` or `high`. For Claude, `none` turns thinking
+off, as if the field were left out; other models get it as their level (GPT-6.2 on Bedrock rejects `none` and
+`minimal` with a 400). How the gateway expresses it depends on the model family:
 
 | Models | What `reasoning_effort` becomes | Notes |
 |---|---|---|
