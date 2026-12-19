@@ -5,7 +5,7 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
 ## Unreleased
 
 ### Security
-- Lambda template: the alarm topic denies requests without TLS and lets only CloudWatch alarms of the stack's
+- Lambda template: the alarm topic denies publishing without TLS and lets only CloudWatch alarms of the stack's
   account publish (`AlarmTopicPolicy`, replacing the default topic policy).
 - CI: gitleaks over the full history and actionlint on the workflows; pre-commit runs `detect-private-key` and
   gitleaks too.

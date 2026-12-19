@@ -70,6 +70,8 @@ def test_the_alarm_topic_takes_only_tls_and_the_alarms():
     assert statements["AllowCloudWatchAlarms"]["Principal"] == {"Service": "cloudwatch.amazonaws.com"}
     deny = statements["DenyInsecureTransport"]
     assert deny["Effect"] == "Deny" and deny["Condition"] == {"Bool": {"aws:SecureTransport": "false"}}
+    # SNS rejects a topic policy with sns:* ("Policy statement action out of service scope").
+    assert all("*" not in s["Action"] for s in statements.values())
 
 
 def test_the_deployment_is_renamed_when_the_routes_change():

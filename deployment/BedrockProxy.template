@@ -353,7 +353,7 @@ Resources:
         - Protocol: email
           Endpoint: !Ref AlarmEmail
 
-  # Replaces the default topic policy: the stack's alarms may publish, and requests without
+  # Replaces the default topic policy: the stack's alarms may publish, and publishing without
   # TLS are denied.
   AlarmTopicPolicy:
     Type: AWS::SNS::TopicPolicy
@@ -372,10 +372,11 @@ Resources:
             Condition:
               StringEquals:
                 aws:SourceAccount: !Ref AWS::AccountId
+          # A topic policy rejects sns:*; Publish is how the alarms and any other sender reach it.
           - Sid: DenyInsecureTransport
             Effect: Deny
             Principal: "*"
-            Action: sns:*
+            Action: sns:Publish
             Resource: !Ref AlarmTopic
             Condition:
               Bool:
