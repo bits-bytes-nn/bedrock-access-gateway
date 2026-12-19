@@ -61,6 +61,12 @@ The following diagram illustrates the reference architecture. It uses [Amazon AP
 | **API Gateway + Lambda** | No VPC required, pay-per-request, native streaming support, lower operational overhead | Potential cold starts | Most use cases, cost-sensitive deployments |
 | **ALB + Fargate** | Lowest streaming latency, no cold starts | Higher cost, requires VPC | High-throughput, latency-sensitive workloads |
 
+The Fargate template creates a VPC with public subnets and no NAT gateway: the ALB takes internet traffic and the
+tasks reach AWS services through the internet gateway. It does not work in a Region where the account's VPC
+Block Public Access blocks internet gateway traffic (`block-ingress` or `block-bidirectional`); the tasks then
+fail to start with "There is a connection issue between the task and AWS Secrets Manager". Check with
+`aws ec2 describe-vpc-block-public-access-options`, and use the Lambda option there.
+
 You can also use Lambda Function URL as an alternative, see [example](https://github.com/awslabs/aws-lambda-web-adapter/tree/main/examples/fastapi-response-streaming)
 
 ### Deployment
