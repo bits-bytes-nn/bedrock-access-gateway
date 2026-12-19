@@ -538,7 +538,7 @@ Resources:
 
 Outputs:
   APIBaseUrl:
-    Description: Proxy API Base URL (OPENAI_API_BASE)
+    Description: Proxy API Base URL (OPENAI_BASE_URL)
     Value: !Sub "https://${RestApi}.execute-api.${AWS::Region}.amazonaws.com/api/v1"
   RestApiId:
     Description: API Gateway REST API ID

@@ -228,7 +228,7 @@ Please check [Usage Guide](./docs/Usage.md) for more details about how to use em
 
 ### Application Inference Profiles
 
-This proxy now supports **Application Inference Profiles**, which allow you to track usage and costs for your model invocations. You can use application inference profiles created in your AWS account for cost tracking and monitoring purposes.
+The proxy supports **Application Inference Profiles**, which allow you to track usage and costs for your model invocations. You can use application inference profiles created in your AWS account for cost tracking and monitoring purposes.
 
 **Using Application Inference Profiles:**
 
@@ -561,7 +561,9 @@ for the account the gateway runs in: a monthly cost budget (`MonthlyBudgetUsd`) 
 and 100% of actual spend and when the forecast exceeds it, an IAM Access Analyzer for unintended external
 access, and the account's API Gateway CloudWatch Logs role that `EnableAccessLogs` needs
 (`CreateApiGatewayLogsRole`, default `true`; set `false` if another stack already owns `AWS::ApiGateway::Account`
-in the Region). Deploy it once per account and Region:
+in the Region). The budget is account-wide while the analyzer and the logs role are per Region, so deploy it in
+one Region; in another Region where you enable access logs, set the account's API Gateway CloudWatch Logs role
+there yourself:
 
 ```bash
 aws cloudformation deploy --region <region> --stack-name AccountGuardrails \
@@ -602,14 +604,16 @@ pip install -r requirements-dev.txt   # or: uv pip install -r requirements-dev.t
 ruff check . && ruff format --check .
 pytest
 cfn-lint deployment/*.template
-shellcheck scripts/*.sh
+shellcheck scripts/*.sh               # a system tool: brew install shellcheck, apt install shellcheck
+pre-commit install                    # ruff, detect-private-key and gitleaks on each commit
 ```
 
 The tests replace the AWS clients with mocks and never call AWS. CI runs the same commands on pushes to `main`
 and on pull requests, with a coverage floor of 93% and `pip-audit` on the pinned dependencies. It also builds
 both images and checks that they answer `/health`, and reports (without failing) cfn-guard findings against the
 Well-Architected rules of the AWS Guard Rules Registry. Dependabot proposes pip, Docker and GitHub Actions
-updates weekly.
+updates weekly. CI also checks that `src/requirements.txt` is what `src/requirements.in` resolves to, scans
+the history with gitleaks and lints the workflows with actionlint, and runs weekly as well.
 
 Runtime dependencies are declared in [`src/requirements.in`](src/requirements.in) and locked, transitive
 dependencies included, in `src/requirements.txt`. After changing `requirements.in`, regenerate the lock with the

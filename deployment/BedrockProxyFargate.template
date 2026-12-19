@@ -375,6 +375,11 @@ Resources:
             - Ref: VPCPublicSubnet2Subnet74179F39
       TaskDefinition:
         Ref: ProxyTaskDef9F2A72E5
+    # With a certificate only the HTTPS listener forwards to the target group, and ECS rejects
+    # a service whose target group has no listener yet. DependsOn cannot name a conditional
+    # resource, so the reference here orders the two.
+    Metadata:
+      WaitsFor: !If [HasCertificate, !Ref ProxyALBHttpsListener, ""]
     DependsOn:
       - ProxyALBListener933E9515
       - ProxyTaskRoleDefaultPolicy933321B8
@@ -506,20 +511,25 @@ Resources:
     Type: AWS::ElasticLoadBalancingV2::TargetGroup
     Properties:
       HealthCheckEnabled: true
-      HealthCheckIntervalSeconds: 60
+      # A new task is healthy after two checks (30 s) instead of five a minute apart.
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
       HealthCheckPath: /health
-      HealthCheckTimeoutSeconds: 30
+      HealthCheckTimeoutSeconds: 10
       Port: 8080
       Protocol: HTTP
       TargetGroupAttributes:
         - Key: stickiness.enabled
           Value: "false"
+        # A replaced task keeps serving its open streams for up to 600 s (the ALB idle timeout).
+        - Key: deregistration_delay.timeout_seconds
+          Value: "600"
       TargetType: ip
       VpcId:
         Ref: VPCB9E5F0B4
 Outputs:
   APIBaseUrl:
-    Description: Proxy API Base URL (OPENAI_API_BASE)
+    Description: Proxy API Base URL (OPENAI_BASE_URL)
     Value: !If
       - HasCertificate
       - "https://<a domain in the certificate, pointed at ALBDnsName>/api/v1"

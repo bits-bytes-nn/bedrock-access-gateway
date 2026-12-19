@@ -190,6 +190,80 @@ def test_returned_reasoning_is_not_sent_back_as_text(gateway):
     assert sent[1]["content"] == [{"text": "Hello"}]
 
 
+def test_every_returned_reasoning_block_is_removed_from_history(gateway):
+    # A stream with reasoning, text, more reasoning and a tool call returns two blocks.
+    messages = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "<think>r1</think>Hello<think>r2</think>"},
+        {"role": "user", "content": "again"},
+    ]
+    sent = build(gateway, model=NEW_CLAUDE[0], max_tokens=50, messages=messages)["messages"]
+    assert sent[1]["content"] == [{"text": "Hello"}]
+
+
+@pytest.mark.parametrize(
+    "content,expected",
+    [
+        ("  <think>a</think><think>b</think>ok", "ok"),
+        ("<think>a</think>ok<think>b</think>\n<think>c</think>", "ok"),
+        ("<think>unclosed reasoning", "<think>unclosed reasoning"),
+    ],
+)
+def test_gateway_reasoning_blocks_are_removed(gateway, content, expected):
+    messages = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": content},
+        {"role": "user", "content": "x"},
+    ]
+    sent = build(gateway, model=NEW_CLAUDE[0], max_tokens=50, messages=messages)["messages"]
+    assert sent[1]["content"] == [{"text": expected}]
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        # Each loop runs over every block, so a quadratic scan would take far longer than the limit.
+        ("<think>a</think>" * 60_000 + "ok", "ok"),
+        ("ok" + " <think>a</think>" * 60_000, "ok"),
+        ("x" + "<think>a</think>" * 60_000 + "x", None),
+        ("<think>" * 100_000, None),
+        (" " * 1_000_000 + "x", None),
+    ],
+)
+def test_reasoning_is_stripped_in_linear_time(text, expected):
+    # A regex whose block body could cross a closing tag took seconds for 25 blocks.
+    import time
+
+    from api.models.bedrock import _strip_reasoning
+
+    started = time.monotonic()
+    result = _strip_reasoning(text)
+    assert time.monotonic() - started < 0.5
+    assert result == (text if expected is None else expected)
+
+
+def test_think_tags_inside_an_answer_are_kept(gateway):
+    text = "R1 writes <think>...</think> before its answer."
+    messages = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": text},
+        {"role": "user", "content": "again"},
+    ]
+    sent = build(gateway, model=NEW_CLAUDE[0], max_tokens=50, messages=messages)["messages"]
+    assert sent[1]["content"] == [{"text": text}]
+
+
+@pytest.mark.parametrize("model_id", [NEW_CLAUDE[0], OLDER_CLAUDE[0]])
+def test_reasoning_effort_none_turns_claude_thinking_off(gateway, model_id):
+    args = build(gateway, model=model_id, max_tokens=100, reasoning_effort="none")
+    assert "additionalModelRequestFields" not in args
+
+
+def test_reasoning_effort_none_is_passed_on_to_models_that_take_a_level(gateway):
+    args = build(gateway, model="global.openai.gpt-6.2-sol", max_tokens=100, reasoning_effort="none")
+    assert args["additionalModelRequestFields"] == {"reasoning_config": "none"}
+
+
 def test_disabled_thinking_keeps_temperature_and_tool_choice(gateway):
     tools = [{"type": "function", "function": {"name": "get_time"}}]
     args = build(

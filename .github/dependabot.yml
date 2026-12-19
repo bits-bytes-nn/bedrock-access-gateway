@@ -18,6 +18,11 @@ updates:
     directory: /src
     schedule:
       interval: weekly
+    # Python 3.12 -> 3.13 would look like a minor update; CI tests and the lock target 3.12,
+    # so a Python upgrade is a change of its own.
+    ignore:
+      - dependency-name: "*python*"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     groups:
       docker-minor-patch:
         update-types: [minor, patch]

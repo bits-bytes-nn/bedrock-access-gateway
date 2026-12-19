@@ -420,8 +420,8 @@ passed to Bedrock, because several models reject the field.
 
 Pass `reasoning_effort` to turn on reasoning for models that support it. Models that take an effort level get the
 value as given (for example `max` for Claude adaptive thinking, `xhigh` for GPT), and Bedrock rejects a level the
-model does not know; budgeted Claude thinking takes `low`, `medium` or `high`. How the gateway expresses it depends
-on the model family:
+model does not know; budgeted Claude thinking takes `low`, `medium` or `high`. For Claude, `none` turns thinking off, as if
+the field were left out; other models get it as their level. How the gateway expresses it depends on the model family:
 
 | Models | What `reasoning_effort` becomes | Notes |
 |---|---|---|
@@ -443,10 +443,12 @@ Other per-model adjustments the gateway makes (see [`model_rules.py`](../src/api
   needs the tool definitions, and the model may still call a tool.
 
 The reasoning text is returned inside the message content, wrapped in `<think>` and `</think>`, followed by
-the answer. In streaming responses the tags arrive as part of the content deltas. Models that return
-encrypted reasoning (OpenAI GPT) contribute no `<think>` block. When a client sends an earlier answer back in the
-conversation history, a leading `<think>...</think>` block is removed from it, so the model does not read its old
-reasoning as answer text.
+the answer. In streaming responses the tags arrive as part of the content deltas, one pair per reasoning block
+(a response that reasons again after some text, before a tool call, has several). Models that return encrypted
+reasoning (OpenAI GPT) contribute no `<think>` block. When a client sends an earlier answer back in the
+conversation history, the blocks at its start and end, where the gateway puts them, are removed from it, so the
+model does not read its old reasoning as answer text; `<think>` tags the model wrote elsewhere in the answer are
+kept.
 
 > **Note**: Omitting `max_tokens` (or `max_completion_tokens`) lets Bedrock use the model's native maximum
 > output rather than a fixed cap. Set `max_tokens` explicitly if you need to control costs or latency.

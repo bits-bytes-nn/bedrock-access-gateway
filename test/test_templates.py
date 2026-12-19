@@ -61,6 +61,13 @@ def test_the_lambda_routes_match_the_route_prefix():
     assert base_url.endswith(f"/api{prefix}")
 
 
+def test_the_stream_error_filter_matches_the_log_line():
+    # StreamErrors counts these lines; rewording the log would silently stop the alarm.
+    resources = template("BedrockProxy.template")["Resources"]
+    pattern = resources["StreamErrorMetricFilter"]["Properties"]["FilterPattern"].strip("'\"")
+    assert f'logger.error("{pattern}' in SOURCE
+
+
 def test_the_alarm_topic_takes_only_tls_and_the_alarms():
     resources = template("BedrockProxy.template")["Resources"]
     policy = resources["AlarmTopicPolicy"]["Properties"]
@@ -88,3 +95,12 @@ def test_the_deployment_is_renamed_when_the_routes_change():
     assert deployments == [f"ApiDeployment{digest}"], (
         f"RestApi Body changed: rename the Deployment to ApiDeployment{digest}"
     )
+
+
+def test_the_fargate_service_waits_for_the_listener_that_forwards_to_it():
+    # ECS rejects a service whose target group no listener uses yet; with a certificate only
+    # the HTTPS listener forwards, and DependsOn cannot name a conditional resource.
+    resources = template("BedrockProxyFargate.template")["Resources"]
+    service = next(r for r in resources.values() if r["Type"] == "AWS::ECS::Service")
+    assert "ProxyALBHttpsListener" in str(service["Metadata"]["WaitsFor"])
+    assert resources["ProxyALBHttpsListener"]["Condition"] == "HasCertificate"

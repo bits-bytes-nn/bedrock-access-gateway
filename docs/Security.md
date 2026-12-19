@@ -140,6 +140,3 @@ request bodies, so an older image leaves no record of the `image_url` values it 
 evidence is not evidence that nothing was attempted. After upgrading, rejected URLs are recorded as
 warnings in CloudWatch, so probing becomes visible from that point on.
 
----
-
-By following the steps outlined in this guide, you can configure a secure environment that uses HTTPS via ALB for encrypted traffic.

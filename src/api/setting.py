@@ -39,9 +39,12 @@ def _env_namespace(name: str, default: str) -> str:
     return value
 
 
-def _env_list(name: str, default: str) -> list[str]:
-    """Read a comma-separated environment variable, dropping empty items."""
-    return [item.strip() for item in os.environ.get(name, default).split(",") if item.strip()]
+def _env_list(name: str, default: str, required: bool = False) -> list[str]:
+    """Read a comma-separated environment variable, dropping empty items; a required one needs an item."""
+    items = [item.strip() for item in os.environ.get(name, default).split(",") if item.strip()]
+    if required and not items:
+        raise RuntimeError(f"{name} must name at least one item")
+    return items
 
 
 def _env_tag(name: str) -> tuple[str, str] | None:
@@ -100,5 +103,5 @@ TOKEN_METRICS_NAMESPACE = _env_namespace("TOKEN_METRICS_NAMESPACE", "BedrockAcce
 
 # GET /billing/bedrock (api/routers/billing.py): the Cost Explorer services counted as Bedrock,
 # and the cost allocation tag ("key=value") on the gateway's role that separates its share.
-BILLING_SERVICES = _env_list("BILLING_SERVICES", "Amazon Bedrock Service,Amazon Bedrock")
+BILLING_SERVICES = _env_list("BILLING_SERVICES", "Amazon Bedrock Service,Amazon Bedrock", required=True)
 BILLING_TAG = _env_tag("BILLING_TAG")

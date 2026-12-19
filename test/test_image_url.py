@@ -116,10 +116,13 @@ def test_rejects_unsupported_schemes(url):
     assert exc_info.value.status_code == 400
 
 
-def test_blocked_url_is_rejected_before_any_request(forbid_request):
-    """Validation must happen before the request, not after it has been sent."""
-    with pytest.raises(HTTPException):
-        parse_image_url("http://169.254.169.254/latest/meta-data/iam/security-credentials/")
+@pytest.mark.parametrize("url", ["ftp://example.com/a.png", "gopher://example.com/", "file://example.com/a.png"])
+def test_rejects_other_schemes_on_a_public_host(url, resolve_to_public, forbid_request):
+    # A public host passes the address checks, so only the scheme check can reject these.
+    with pytest.raises(HTTPException) as exc_info:
+        parse_image_url(url)
+    assert exc_info.value.status_code == 400
+    assert "http(s)" in exc_info.value.detail
 
 
 def test_error_for_blocked_address_does_not_reveal_the_target(forbid_request):

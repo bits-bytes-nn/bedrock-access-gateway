@@ -28,7 +28,7 @@ RUN python3 -c 'import tiktoken_ext.openai_public as tke; tke.cl100k_base()'
 
 ENV PORT=8080
 
-# Startup lists Bedrock models and may read the API key secret, so allow time before checks count.
+# Startup may read the API key secret, so allow time before checks count.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:${PORT}/health').read()"
 

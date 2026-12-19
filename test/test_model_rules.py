@@ -74,7 +74,8 @@ def test_date_suffix_is_not_read_as_a_minor_version():
         ("openai.gpt-6.2-sol", ModelRules(sampling=NONE, thinking=Thinking.EFFORT_STRING, prompt_caching=True)),
         ("xai.grok-4.7", ModelRules(sampling=NONE, thinking=Thinking.EFFORT_STRING)),
         ("moonshotai.kimi-k3.1", ModelRules(sampling=NONE)),
-        # Converse, 2026-12: "doesn't support the temperature field" (and topP, stopSequences).
+        # Converse, 2026-12: "doesn't support the temperature field" (and topP). It rejects
+        # stopSequences too; stop is passed on so the client sees Bedrock's 400, not a silent drop.
         ("amazon.ergo-1.0", ModelRules(sampling=NONE)),
         ("anthropic.claude-instant-v1", ModelRules()),
     ],

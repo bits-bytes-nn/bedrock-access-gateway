@@ -377,7 +377,7 @@ def test_titan_accepts_every_openai_input_form(client, runtime, value, expected_
     assert len(response.json()["data"]) == expected_count
 
 
-@pytest.mark.parametrize("value", [[], [1, "a"], [["a"]]])
+@pytest.mark.parametrize("value", [[], [1, "a"], [["a"]], [999999999], [[100300]], [-1]])
 def test_invalid_embedding_input_is_a_client_error(client, runtime, value):
     runtime.invoke_model.side_effect = titan_response
     assert embed(client, model=TITAN_V2, input=value).status_code == 400
@@ -1364,6 +1364,14 @@ def test_invalid_namespace_fails_fast(monkeypatch, value):
 def test_billing_tag_is_key_value(monkeypatch, value, expected):
     monkeypatch.setenv("SOME_TAG", value)
     assert setting._env_tag("SOME_TAG") == expected
+
+
+@pytest.mark.parametrize("value", ["", " , "])
+def test_required_list_setting_needs_an_item(monkeypatch, value):
+    monkeypatch.setenv("SOME_LIST", value)
+    assert setting._env_list("SOME_LIST", "a") == []
+    with pytest.raises(RuntimeError):
+        setting._env_list("SOME_LIST", "a", required=True)
 
 
 @pytest.mark.parametrize("value", ["app", "=openclaw"])

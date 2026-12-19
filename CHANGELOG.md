@@ -90,6 +90,7 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
 - `requirements-dev.txt`, pytest configuration and a CI workflow (ruff and pytest).
 
 ### Changed
+- Dependabot no longer proposes Python minor or major upgrades of the base images (CI and the lock target 3.12).
 - Bedrock read timeouts return 504 and connection failures 503 instead of 500, also inside a stream.
 - `GET /billing/bedrock` counts usage records only (no credits or refunds).
 - Usage reports `prompt_tokens` as input plus cache reads and writes, summed directly rather than from the total.
@@ -147,6 +148,16 @@ Changes in this fork since it diverged from upstream at `144c4bc` (upstream depr
 - The Lambda role no longer has `secretsmanager:DescribeSecret`, and Bedrock ARNs use the stack partition.
 
 ### Fixed
+- `<think>` blocks that end an earlier answer are removed from the history too, not only a leading one: a stream
+  can end with further reasoning blocks after its text (before a tool call).
+- `reasoning_effort: "none"` turns Claude thinking off instead of failing (budgeted) or being sent as an effort
+  level (adaptive); other models still get `none` as their level.
+- Embedding inputs with token ids outside the encoding return 400 instead of 500; an empty `BILLING_SERVICES`
+  stops the application at startup.
+- Fargate template: with `CertificateArn`, the service waits for the HTTPS listener (ECS rejected a target
+  group no listener used yet); health checks every 15 s with 2 to pass, and a 600 s deregistration delay so a
+  replaced task finishes its streams.
+- The stack output descriptions name `OPENAI_BASE_URL`, which the OpenAI SDKs read, instead of `OPENAI_API_BASE`.
 - Empty text blocks (system prompt, assistant text) are no longer sent; Converse rejects them.
 - Tool result text is passed through unchanged instead of being re-indented.
 

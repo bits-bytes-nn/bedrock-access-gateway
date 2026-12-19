@@ -2,7 +2,6 @@ import base64
 import functools
 import json
 import logging
-import re
 import struct
 import time
 import uuid
@@ -154,8 +153,40 @@ def _json_format(chat_request: ChatRequest) -> str | None:
     return None
 
 
-# A leading reasoning block, in the format the gateway returns reasoning in.
-_THINK_BLOCK = re.compile(r"^\s*<think>.*?</think>", re.DOTALL)
+_THINK_OPEN, _THINK_CLOSE = "<think>", "</think>"
+
+
+def _strip_reasoning(text: str) -> str:
+    """Remove the reasoning blocks the gateway returned from an earlier answer.
+
+    The gateway puts them at the start and, in a stream that reasons again after its text
+    (before a tool call), at the end. Tags the model wrote inside its answer are kept unless
+    they too end it. String scans rather than a regex keep this linear in the text length.
+    """
+    start, end = 0, len(text)
+    while True:
+        opening = start
+        while opening < end and text[opening].isspace():
+            opening += 1
+        close = text.find(_THINK_CLOSE, opening, end) if text.startswith(_THINK_OPEN, opening, end) else -1
+        if close < 0:
+            break
+        start = close + len(_THINK_CLOSE)
+    while True:
+        stripped = end
+        while stripped > start and text[stripped - 1].isspace():
+            stripped -= 1
+        body_end = stripped - len(_THINK_CLOSE)
+        if body_end < start or not text.startswith(_THINK_CLOSE, body_end, stripped):
+            break
+        opening = text.rfind(_THINK_OPEN, start, body_end)
+        if opening < 0 or text.find(_THINK_CLOSE, opening, body_end) >= 0:
+            break
+        # The whitespace before the block goes with it, as the leading loop does.
+        end = opening
+        while end > start and text[end - 1].isspace():
+            end -= 1
+    return text[start:end]
 
 
 def _dict_image_url(part: dict) -> str | None:
@@ -661,6 +692,9 @@ class BedrockModel:
         effort = chat_request.reasoning_effort
         if not effort:
             return {}
+        # Claude takes no "none" level: as in the OpenAI API, it asks for no reasoning.
+        if effort == "none" and rules.thinking in (Thinking.ADAPTIVE, Thinking.BUDGET):
+            return {}
         if rules.thinking is Thinking.ADAPTIVE:
             return {"thinking": {"type": "adaptive"}, "output_config": {"effort": effort}}
         if rules.thinking is Thinking.EFFORT_STRING:
@@ -918,7 +952,7 @@ class BedrockModel:
                 text = part.text
                 if isinstance(message, AssistantMessage):
                     # Reasoning the gateway returned earlier is not sent back as answer text.
-                    text = _THINK_BLOCK.sub("", text, count=1)
+                    text = _strip_reasoning(text)
                 # Converse rejects blank text blocks.
                 if text.strip():
                     content_parts.append({"text": text})
@@ -1002,10 +1036,13 @@ class BedrockEmbeddingsModel(ABC):
             texts = [value]
         elif not value:
             raise HTTPException(status_code=400, detail="Input cannot be empty")
-        elif isinstance(value[0], int):
-            texts = [encoder().decode(value)]
-        elif isinstance(value[0], list):
-            texts = [encoder().decode(tokens) for tokens in value]
+        elif isinstance(value[0], int | list):
+            batches = [value] if isinstance(value[0], int) else value
+            try:
+                texts = [encoder().decode(tokens) for tokens in batches]
+            except (KeyError, ValueError, OverflowError):
+                # Ids outside the encoding: the client's tokenizer differs, so retrying cannot help.
+                raise HTTPException(status_code=400, detail="Input contains invalid token ids") from None
         else:
             texts = list(value)
 
